@@ -1,0 +1,69 @@
+[tasks]
+bmc chip
+prove chip
+core_cover witness
+fifo8_cover witness
+fifo16_cover witness
+cap_cover witness
+train_cover witness
+host_cover witness
+
+[options]
+bmc: mode bmc
+bmc: depth 8
+prove: mode prove
+prove: depth 5
+witness: mode cover
+witness: vcd_sim on
+core_cover: depth 23
+fifo8_cover: depth 8
+fifo16_cover: depth 8
+cap_cover: depth 12
+train_cover: depth 524
+host_cover: depth 350
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+chip: read_verilog -DFUNCTIONAL RM_IHPSG13_1P_*.v
+chip: read_verilog -formal -DCHIP checked.v wf_crc.v project.v
+chip: hierarchy -check -top tt_um_xioshark_wireforge
+chip: proc
+chip: flatten
+chip: cd tt_um_xioshark_wireforge
+chip: rename -output host.f_live live
+chip: rename -output host.f_timed timed
+chip: rename -output host.f_edges_ok edges_ok
+chip: rename -output host.f_idle host_idle
+chip: rename -output capture.f_live cap_live
+chip: rename -output capture.f_idle cap_idle
+chip: rename -output capture.f_spaced spaced
+chip: rename -output capture.f_allowed allowed
+chip: cd ..
+chip: read_verilog -formal link.v
+chip: prep -top link -flatten
+core_cover: read_verilog -formal -DCORE_COVER checked.v
+core_cover: prep -top wf_core -flatten
+fifo8_cover: read_verilog -formal -DFIFO_COVER checked.v
+fifo8_cover: prep -top wf_fifo
+fifo16_cover: read_verilog -formal -DFIFO_COVER checked.v
+fifo16_cover: chparam -set WIDTH 16 wf_fifo
+fifo16_cover: prep -top wf_fifo
+cap_cover: read_verilog -formal -DCAP_COVER checked.v
+cap_cover: prep -top wf_dmem_cap
+train_cover: read_verilog -formal -DCAP_TRAIN checked.v
+train_cover: prep -top wf_dmem_cap
+host_cover: read_verilog -formal -DHOST_COVER checked.v host_stream.v
+host_cover: prep -top host_stream -flatten
+check -assert
+
+[files]
+link.v
+host_stream.v
+checked.v
+../src/project.v
+../src/wf_crc.v
+../sram/RM_IHPSG13_1P_512x16_c2_bm_bist.v
+../sram/RM_IHPSG13_1P_512x32_c2_bm_bist.v
+../sram/RM_IHPSG13_1P_core_behavioral_bm_bist.v

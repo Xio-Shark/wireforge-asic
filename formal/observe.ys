@@ -1,0 +1,40 @@
+# Add observation ports only. Elaborate the functional IHP models before
+# flattening so both cores fetch across the real synchronous SRAM boundary.
+read_verilog -DFUNCTIONAL RM_IHPSG13_1P_*.v
+read_verilog project.v wf_*.v
+hierarchy -check -top tt_um_xioshark_wireforge
+proc
+flatten
+cd tt_um_xioshark_wireforge
+rename -output host.miso_q registered_miso
+rename -output host.dm_req issued
+rename -output capture.host_req requested
+rename -output run runs
+rename -output done dones
+rename -output im_wen writes
+rename -output im_access accesses
+rename -output clear_faults clearing
+rename -output core_reset resets
+rename -output cores[0].core.own own0
+rename -output cores[1].core.own own1
+rename -output cores[0].core.aux_own aux_mask0
+rename -output cores[1].core.aux_own aux_mask1
+rename -output cores[0].core.oe_q oe0
+rename -output cores[1].core.oe_q oe1
+rename -output cores[0].core.out_q out0
+rename -output cores[1].core.out_q out1
+rename -output cores[0].core.aux_q aux0
+rename -output cores[1].core.aux_q aux1
+rename -output cores[0].core.execute exec0
+rename -output cores[0].core.ir ir0
+rename -output cores[0].core.ex_pc ex_pc0
+rename -output cores[0].core.fault_pc fault_pc0
+rename -output cores[0].core.faults faults0
+rename -output cores[0].core.own_fault own_fault0
+rename -output load_fault load_requests
+rename -output cores[1].core.faults faults1
+rename -output capture.count samples
+rename -output capture.drain_addr retired
+rename -output capture.bypass_valid bypass
+rename -output capture.host_dout response
+cd ..

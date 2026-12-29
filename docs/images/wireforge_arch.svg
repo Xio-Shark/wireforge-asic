@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 742" width="1200" height="742" role="img" aria-labelledby="title desc">
+  <title id="title">WireForge dual-core architecture and shared memory</title>
+  <desc id="desc">The fixed host and the firmware pins surround two 16-bit cores with independent instruction SRAM. Inter-core streams, events and CRC are shared. Requests for the third SRAM are served in order of priority from host, capture, core 0 and core 1.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path fill="#08675f" d="M0 0L10 5 0 10Z"/></marker>
+    <style>
+      text{font-family:"Helvetica Neue",Arial,sans-serif;fill:#102d43;font-size:20px}
+      .title{font-size:32px;font-weight:700}.bold{font-size:24px;font-weight:700}
+      .k{font-size:17px;font-weight:700;letter-spacing:1.4px;fill:#08675f}
+      .white{fill:#fff}.ice{fill:#a4eee3}.mid{text-anchor:middle}
+      .line{fill:none;stroke:#08675f;stroke-width:3;marker-end:url(#arrow)}
+      .link{marker-start:url(#arrow)}.box{fill:#fff;stroke:#b4cbd3;stroke-width:2}
+    </style>
+  </defs>
+  <rect width="1200" height="742" rx="16" fill="#f2f7f8"/>
+  <path fill="#102d43" d="M0 0H1200V84H0Z"/>
+  <text x="36" y="52" class="title white">WireForge   /   Two programmable wire engines</text>
+  <text x="1164" y="50" class="k ice" text-anchor="end">48 MHz   ·   4 KiB SRAM   ·   24 PINS</text>
+
+  <g class="mid">
+    <rect class="box" x="36" y="113" width="248" height="347" rx="12"/>
+    <text class="k" x="160" y="147">MANAGEMENT</text>
+    <text class="bold" x="160" y="189">Host SPI</text>
+    <text x="160" y="220">Fixed Mode 0</text>
+    <path stroke="#b4cbd3" d="M60 242H260"/>
+    <text x="160" y="275">Load halted IMEM</text>
+    <text x="160" y="306">Ownership / CSRs</text>
+    <text x="160" y="337">TX + RX per core</text>
+    <text x="160" y="368">4 × 8 bits each</text>
+    <rect x="52" y="395" width="216" height="48" rx="6" fill="#e4f1f4"/>
+    <text x="160" y="426">Registered MISO</text>
+
+    <rect x="338" y="113" width="246" height="81" rx="10" fill="#d6eee9"/>
+    <rect x="616" y="113" width="246" height="81" rx="10" fill="#d6eee9"/>
+    <text class="bold" x="461" y="147">imem0</text><text x="461" y="176">IHP 1P · 512 × 16</text>
+    <text class="bold" x="739" y="147">imem1</text><text x="739" y="176">IHP 1P · 512 × 16</text>
+    <path class="line" d="M461 194V224"/><path class="line" d="M739 194V224"/>
+    <rect x="338" y="226" width="246" height="118" rx="10" fill="#163e58"/>
+    <rect x="616" y="226" width="246" height="118" rx="10" fill="#163e58"/>
+    <text class="bold white" x="461" y="260">Core 0</text><text class="bold white" x="739" y="260">Core 1</text>
+    <text class="white" x="461" y="294">16-bit IF / EX</text><text class="white" x="739" y="294">16-bit IF / EX</text>
+    <text class="ice" x="461" y="323">24-bit deadline</text><text class="ice" x="739" y="323">24-bit deadline</text>
+    <path class="line link" d="M287 287H335"/><path class="line link" d="M865 287H913"/>
+    <path class="line link" d="M461 347V376"/><path class="line link" d="M739 347V376"/>
+    <rect class="box" x="338" y="379" width="524" height="81" rx="10"/>
+    <text x="600" y="411" class="bold">Inter-core streams · 4 × 16 each way</text>
+    <text x="600" y="442">EVT[3:0]   /   Shared CRC · 1–32 bits</text>
+
+    <rect class="box" x="916" y="113" width="248" height="206" rx="12"/>
+    <text class="k" x="1040" y="147">WIRE INTERFACE</text>
+    <text class="bold" x="1040" y="187">Pin ownership</text>
+    <text x="1040" y="220">8 direct UIO</text>
+    <text x="1040" y="252">4 AUX in · 2-FF</text>
+    <text x="1040" y="284">6 AUX out</text>
+    <path class="line" d="M1040 319V351"/>
+    <rect x="916" y="353" width="248" height="107" rx="12" fill="#fce6c5"/>
+    <text class="bold" x="1040" y="386">Edge capture</text>
+    <text x="1040" y="417">Delta + 12 inputs</text>
+    <text x="1040" y="443">Trigger to EVT3</text>
+
+    <path class="line" d="M160 460V506"/><path class="line" d="M1040 460V506"/>
+    <path class="line" d="M366 344V361H311V484H461V506"/>
+    <path class="line" d="M834 344V361H889V484H739V506"/>
+    <rect x="36" y="508" width="1128" height="66" rx="10" fill="#08675f"/>
+    <text class="bold white" x="600" y="549">DMEM priority      Host   &gt;   Capture [4-entry FIFO]   &gt;   Core 0   &gt;   Core 1</text>
+    <path class="line link" d="M600 577V605"/>
+    <rect x="338" y="608" width="524" height="64" rx="10" fill="#d6eee9"/>
+    <text class="bold" x="600" y="648">dmem   /   IHP 1P · 512 × 32</text>
+    <text x="160" y="632">Same-edge grant</text><text x="160" y="660">for host words</text>
+    <text x="1040" y="632">Up to 512 records</text><text x="1040" y="660">per capture</text>
+    <text x="600" y="716" class="k">8 INPUTS   /   8 OUTPUTS   /   8 BIDIRECTIONAL     ·     XPUT AT N, XGET AT N + 1</text>
+  </g>
+</svg>
