@@ -37,4 +37,10 @@ rename -output capture.count samples
 rename -output capture.drain_addr retired
 rename -output capture.bypass_valid bypass
 rename -output capture.host_dout response
+rename -output pins observed_pins
+rename -output host.sync1_q ui_first
+rename -output host.sync2_q ui_second
+rename -output uio_sync1_q uio_first
+rename -output uio_sync2_q uio_second
+rename -output host.frame_ready qualified
 cd ..

@@ -1,12 +1,13 @@
-# WireForge ISA and hardware contract v0.2
+# WireForge ISA and hardware contract v0.3
 
 > **Chip**: `WireForge` (`tt_um_xioshark_wireforge`)  
 > **Target**: IHP 130nm `SG13CMOS5L` · Tiny Tapeout `8×4` (`1724.16 × 710.64 µm`) · **48 MHz nominal** (20.833… ns nominal period, `CLOCK_PERIOD = 20.83 ns` for STA)  
 > **HDL**: Pure synthesizable **Verilog-2005** (`default_nettype none`), natively supported by `iverilog`, `verilator`, `yosys`, `sby`, and `LibreLane`.
 
-This contract describes `m4_final-ngxkviv8`. For concurrent access and
-physical limits, see [architecture](ARCHITECTURE.md), [formal obligations](FORMAL.md)
-and [timing](SIGNOFF.md). The instruction and SPI encodings remain v0.2.
+WireForge V2 implements ISA v0.3. All 16 inputs use two synchronizer
+stages, the low SYS_CFG nibble is reserved, and stall age saturates.
+The [architecture](ARCHITECTURE.md), [formal results](FORMAL.md) and
+[routed timing](SIGNOFF.md) describe the same frozen `m5_v2-wngI5hIV` tile.
 
 ---
 
@@ -34,26 +35,27 @@ The fixed SPI Mode 0 management slave loads code, configures the chip and transf
 | `ui_in[1]` | Input | `HOST_MOSI` | Host SPI data in (2-FF synced) |
 | `ui_in[2]` | Input | `HOST_CS_N` | Host SPI chip select, active low (2-FF synced; sync registers reset to `1` so idle is deselected) |
 | `ui_in[3]` | Input | `HOST_RUN_EN` | Optional external run gate (2-FF synced; active only when `SYS_CFG[8]=1`) |
-| `ui_in[7:4]` | Input | `AUX_IN[3:0]` | Dedicated protocol inputs / external triggers; 2-FF synced per bit, **bypassable per bit via `SYS_CFG[3:0]`** |
+| `ui_in[7:4]` | Input | `AUX_IN[3:0]` | Dedicated protocol inputs and external triggers, always 2-FF synchronized |
 | `uo_out[0]` | Output | `HOST_MISO` | Host SPI data out, driven only by rising-edge register `host.miso_q` |
 | `uo_out[1]` | Output | `IRQ_N` | Active-low interrupt output to host (reset = `1`) |
 | `uo_out[7:2]` | Output | `AUX_OUT[5:0]` | Dedicated fast push-pull protocol outputs / debug strobes (reset = `6'b000000`) |
-| `uio[7:0]` | Bidir | `PROTO_IO[7:0]` | **8 primary protocol bidirectional pins** (`uio_in` sampled directly without a synchronizer; `uio_out` and `uio_oe` reset to `8'h00`) |
-
-For **H-01**, constrain direct inputs and bypassed AUX with setup, hold,
-skew and jitter budgets. Under zero minimum UIO delay, all UIO-to-DMEM
-hold paths remain positive, but fast-corner `uio_in[1]` to
-`cores[0].core.flags[0]` has **−0.073426 ns** hold slack. Route asynchronous
-levels to `AUX_IN[3:0]` with the 2-FF stages enabled. Direct sampling has
-no metastability guarantee. A change sampled at edge k enters stage two at
-k+1 and synchronous logic uses it at k+2.
+| `uio[7:0]` | Bidir | `PROTO_IO[7:0]` | Eight protocol pins with 2-FF input synchronization. Output and OE reset to `8'h00` |
 
 ### Input Vector Packing & Synchronizer Exact Semantics
-- Two-stage input synchronizer on `ui_in[7:0]`: `sync1_q` and `sync2_q` reset to `8'h04` (`HOST_CS_N=1`, others `0`). Each rising edge: `sync1_q <= ui_in; sync2_q <= sync1_q`.
-- Effective `AUX_IN`: `aux_in_eff[i] = SYS_CFG[i] ? ui_in[4+i] : sync2_q[4+i]` for `i = 0..3`.
-- **Unified 12-bit Pin Index** (`pin` for `PIN_GET` / `WAIT_PIN`): `pin 0..7` = `uio_in[0..7]`, `pin 8..11` = `aux_in_eff[0..3]`.
-- **16-bit `PIN_RD_BUS` format**: `{aux_in_eff[3:0], 4'b0000, uio_in[7:0]}`.
-- **16-bit Capture Packed Pin Vector**: `packed_pins[15:0] = {4'b0000, aux_in_eff[3:0], uio_in[7:0]}`.
+
+All 16 inputs use dedicated rising-edge flip-flop pairs marked `async_reg`.
+Each pad feeds only stage one. A level sampled at edge k reaches stage two
+at k+1. Host SPI, run gating, both cores and capture consume the pre-edge
+stage-two values at k+2. The previous vector for edge detection comes from
+the same stream. Pulse widths and multibit setup still matter. Independent
+synchronizers cannot guarantee coherent sampling of an asynchronous bus.
+
+- `ui_in[7:0]` feeds `host.sync1_q` then `host.sync2_q`. Both reset to `8'h04` (CS_N high).
+- `uio_in[7:0]` feeds `uio_sync1_q` then `uio_sync2_q`. Both reset to `8'h00`.
+- `aux_in_eff = host.sync2_q[7:4]`. `SYS_CFG[3:0]` reads zero and ignores writes.
+- `pins[11:0] = {aux_in_eff, uio_sync2_q}`. Pin indices 0–7 select UIO and 8–11 select AUX.
+- `PIN_RD_BUS` returns `{aux_in_eff, 4'b0000, uio_sync2_q}`.
+- Capture uses `packed_pins[15:0] = {4'b0000, pins}`. An arm on edge k takes its baseline from the pad sample at k−2.
 
 ### Pin Ownership & Non-Contention Safety Invariant
 - Configured via CSR `0x00` (`PIN_OWN_MASK`) and `0x01` (`AUX_OWN_MASK`) while both cores are halted.
@@ -74,6 +76,7 @@ k+1 and synchronous logic uses it at k+2.
 | `R0..R3` | 4 × 16-bit | `16'h0000` | General-purpose / shift / loop-counter registers |
 | `FLAGS` | 4-bit | `4'b0000` | `{TO, C, Z, N}` — Timeout, Carry/No-Borrow, Zero, Negative (all 4 bits always defined) |
 | `TIM` | 24-bit | `24'h000000` | Free-running core cycle counter (increments every active core clock, including stalls) |
+| `age` | 12-bit | `0` | Counts active EX stalls up to 4095. Holds while paused and clears on completion |
 | `DT` | 24-bit | `24'h000000` | Deadline target register |
 | `DP` | 16-bit | `16'h0001` | Deadline auto-advance period |
 | `DM_PTR` | 9-bit | `9'h000` | Core's DMEM word address pointer (`0..511`, always valid) |
@@ -96,6 +99,7 @@ k+1 and synchronous logic uses it at k+2.
     - `late != 0 && !late[23]` (missed deadline): set sticky `FAULT_DL`, latch `FAULT_PC <= ex_pc`, **auto-resync `DT <= (TIM + {8'd0, DP}) & 24'hFFFFFF`**, and complete this cycle.
   - `WAIT_PIN`: samples pre-edge `pins` vs `prev_pins`. On match: clears **`FLAGS.TO <= 0`** and completes this cycle. If not matched and `age + 1 < timeout`: stall (`age <= age + 1`). On timeout (`age + 1 == timeout`): sets **`FLAGS.TO <= 1`** and completes.
   - `WAIT_EVT`: if `events[ev] == 1`: clears `FLAGS.TO <= 0`, requests `clr_mask[ev] = 1`, completes this cycle. Otherwise timeout = `(to6 == 0) ? (SYS_CFG[9] ? infinite : 4096) : to6 * 16`. On timeout sets `FLAGS.TO <= 1` and completes.
+  - Stall age saturates at `12'hFFF`, including during an unbounded `WAIT_EVT`. A host write clearing `SYS_CFG[9]` commits after EX on edge k. A saturated wait expires on the next active edge unless a matching event wins. The bounded waits and `DELAY` retain their original lengths.
   - `JMP` / `CALL` / `RET` / **taken** `BR` / **taken** `DJNZ`: **2 cycles** (1-cycle refill bubble). **Untaken** `BR` / `DJNZ`: **1 cycle**.
   - `DM_LD_LO` / `DM_LD_HI` / `DM_ST_LO` / `DM_ST_HI`: **2 cycles** when DMEM arbitration is won immediately (1st cycle issues SRAM read/write; 2nd cycle completes/captures `A_DOUT` and optionally auto-increments `DM_PTR`); +1 stall cycle per cycle lost to higher-priority arbiter.
 - **Fault Continuation & HALT Resume**:
@@ -116,8 +120,8 @@ k+1 and synchronous logic uses it at k+2.
 | `0x1` | `DELAY` | `0001_imm12` | Stall `imm12` cycles (`imm12 + 1` cycles total). Flags unchanged. |
 | `0x2` | `MOVI` | `0010_rd2_hi1_imm9` | `hi=0`: `Rd <= {7'd0, imm9}`; `hi=1`: `Rd[15:7] <= imm9` (preserves `Rd[6:0]`). Flags unchanged. |
 | `0x3` | `ALU` | `0011_rd2_rs2_fn4_imm4` | `TO` unchanged by all ALU ops. All ALU ops except `BITT` update `Z = (res==0)` and `N = res[15]`:<br>`0`: `MOV Rd,Rs` (`C` unch); `1`: `ADD` (`C=carry`); `2`: `SUB` (`C = a>=b`, no-borrow); `3`: `AND`; `4`: `OR`; `5`: `XOR`; `6`: `CMP` (`a-b`, `C = a>=b`, `Rd` unch); `7`: `SHL Rd,imm4` (`n>0 ? C=a[16-n] : C unch`); `8`: `SHR Rd,imm4` (`n>0 ? C=a[n-1] : C unch`); `9`: `ADDI Rd,imm4` (`C=carry`); `A`: `SUBI Rd,imm4` (`C = a>=imm4`); `B`: `ANDI`; `C`: `ORI`; `D`: `NOT Rd`; `E`: `BITT Rd,imm4` (`Z = ~a[imm4]`, `N/C` unch); `F`: `BSWAP Rd,imm4[0]` (`0`: swap bytes `{a[7:0],a[15:8]}`, `1`: bit-reverse `a[7:0]` keeping `a[15:8]`). |
-| `0x4` | `SHIFT_PIN` | `0100_rd2_dir1_od1_pin4_fn4` | Single-cycle bit-banging accelerator (`TO` unchanged):<br>`fn=0` **`SHOUT_LSB`** (`pin 0..7`, `dir` ignored): `b=Rd[0]`; drives `pin` (`od=0`: `out=b, oe=1`; `od=1`: `out=0, oe=~b`); `Rd <= {1'b0, Rd[15:1]}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=1` **`SHOUT_MSB`** (`pin 0..7`, `dir` ignored): `b=Rd[7]`; drives `pin` (same `od` rule); `Rd <= {Rd[14:0], 1'b0}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=2` **`SHIN_LSB`** (`pin 0..11`, `dir/od` ignored): `b=pins[pin]`; `Rd[7:0] <= {b, Rd[7:1]}` (`Rd[15:8]` preserved); `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=3` **`SHIN_MSB`** (`pin 0..11`, `dir/od` ignored): `b=pins[pin]`; `Rd <= {Rd[14:0], b}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=4` **`SHOUT_DIFF`** (`pin 0..6`, pair `{D+=pin, D-=pin+1}`):<br>• `od=0`: `b = dir ? Rd[7] : Rd[0]`; drives `uio[pin]=b, uio[pin+1]=~b, oe[pin+1:pin]=2'b11`; shifts `Rd` left 1 if `dir=1` else right 1; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>• `od=1, dir=0`: drives **SE0** (`out[pin+1:pin]=2'b00, oe[pin+1:pin]=2'b11`, `Rd`/flags unchanged).<br>• `od=1, dir=1`: drives **Hi-Z** (`oe[pin+1:pin]=2'b00`, `Rd`/flags unchanged).<br>`fn=5` **`SHIN_DIFF`** (`pin 0..6`, `dir/od` ignored): samples `{dp, dm} = {uio_in[pin], uio_in[pin+1]}`:<br>• `2'b00` (SE0): `Z<=1, C<=0, N<=0`, `Rd` unchanged.<br>• `2'b10` (raw D+ = 1, USB-LS **K**): `Z<=0, C<=1, N<=0`, `Rd[7:0] <= {1'b1, Rd[7:1]}`.<br>• `2'b01` (raw D+ = 0, USB-LS **J**): `Z<=0, C<=0, N<=0`, `Rd[7:0] <= {1'b0, Rd[7:1]}`.<br>• `2'b11` (SE1): `Z<=1, C<=1, N<=1`, `Rd` unchanged. |
-| `0x5` | `PIN_CTL` | `0101_rd2_fn2_pin4_imm4` | `fn=0`: `PIN_SET pin(0..7), imm[1:0]` (`0`=drive 0 `oe=1`, `1`=drive 1 `oe=1`, `2`=Hi-Z `oe=0`, `3`=toggle `out` keeping `oe` unchanged; `imm[3:2]!=0` is NOP);<br>`fn=1`: `PIN_GET Rd, pin(0..11)` (`Rd[0]<=pins[pin]`, `Rd[15:1]` preserved, `Z<=~pins[pin]`);<br>`fn=2`: `PIN_WR_BUS Rd` (on owned pins only, `OUT_REG<=Rd[7:0]`, `OE_REG<=Rd[15:8]`);<br>`fn=3`: `PIN_RD_BUS Rd` (`Rd<={aux_in_eff[3:0], 4'b0, uio_in[7:0]}`). |
+| `0x4` | `SHIFT_PIN` | `0100_rd2_dir1_od1_pin4_fn4` | Single-cycle bit-banging accelerator (`TO` unchanged):<br>`fn=0` **`SHOUT_LSB`** (`pin 0..7`, `dir` ignored): `b=Rd[0]`; drives `pin` (`od=0`: `out=b, oe=1`; `od=1`: `out=0, oe=~b`); `Rd <= {1'b0, Rd[15:1]}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=1` **`SHOUT_MSB`** (`pin 0..7`, `dir` ignored): `b=Rd[7]`; drives `pin` (same `od` rule); `Rd <= {Rd[14:0], 1'b0}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=2` **`SHIN_LSB`** (`pin 0..11`, `dir/od` ignored): `b=pins[pin]`; `Rd[7:0] <= {b, Rd[7:1]}` (`Rd[15:8]` preserved); `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=3` **`SHIN_MSB`** (`pin 0..11`, `dir/od` ignored): `b=pins[pin]`; `Rd <= {Rd[14:0], b}`; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>`fn=4` **`SHOUT_DIFF`** (`pin 0..6`, pair `{D+=pin, D-=pin+1}`):<br>• `od=0`: `b = dir ? Rd[7] : Rd[0]`; drives `uio[pin]=b, uio[pin+1]=~b, oe[pin+1:pin]=2'b11`; shifts `Rd` left 1 if `dir=1` else right 1; `C<=b, Z<=(Rd_next[7:0]==0), N<=0`.<br>• `od=1, dir=0`: drives **SE0** (`out[pin+1:pin]=2'b00, oe[pin+1:pin]=2'b11`, `Rd`/flags unchanged).<br>• `od=1, dir=1`: drives **Hi-Z** (`oe[pin+1:pin]=2'b00`, `Rd`/flags unchanged).<br>`fn=5` **`SHIN_DIFF`** (`pin 0..6`, `dir/od` ignored): samples `{dp, dm} = {pins[pin], pins[pin+1]}`:<br>• `2'b00` (SE0): `Z<=1, C<=0, N<=0`, `Rd` unchanged.<br>• `2'b10` (raw D+ = 1, USB-LS **K**): `Z<=0, C<=1, N<=0`, `Rd[7:0] <= {1'b1, Rd[7:1]}`.<br>• `2'b01` (raw D+ = 0, USB-LS **J**): `Z<=0, C<=0, N<=0`, `Rd[7:0] <= {1'b0, Rd[7:1]}`.<br>• `2'b11` (SE1): `Z<=1, C<=1, N<=1`, `Rd` unchanged. |
+| `0x5` | `PIN_CTL` | `0101_rd2_fn2_pin4_imm4` | `fn=0`: `PIN_SET pin(0..7), imm[1:0]` (`0`=drive 0 `oe=1`, `1`=drive 1 `oe=1`, `2`=Hi-Z `oe=0`, `3`=toggle `out` keeping `oe` unchanged; `imm[3:2]!=0` is NOP);<br>`fn=1`: `PIN_GET Rd, pin(0..11)` (`Rd[0]<=pins[pin]`, `Rd[15:1]` preserved, `Z<=~pins[pin]`);<br>`fn=2`: `PIN_WR_BUS Rd` (on owned pins only, `OUT_REG<=Rd[7:0]`, `OE_REG<=Rd[15:8]`);<br>`fn=3`: `PIN_RD_BUS Rd` (`Rd<={aux_in_eff[3:0], 4'b0, uio_sync2_q[7:0]}`). |
 | `0x6` | `WAIT_PIN` | `0110_mode2_pin4_to6` | `mode`: `0`=LOW, `1`=HIGH, `2`=RISING, `3`=FALLING on `pin(0..11)`. Timeout = `(to6==0) ? 4096 : to6*16` cycles. Clears `TO` on match; sets `TO` on timeout. |
 | `0x7` | `JMP` | `0111_000_addr9` | `PC <= addr9` (2 cycles). |
 | `0x8` | `BR` | `1000_cond3_addr9` | Branch if `cond3`: `0`=Z, `1`=NZ, `2`=C, `3`=NC, `4`=TO, `5`=TX_VALID (`!tx_empty`), `6`=XRX_VALID (`!xrx_empty`), `7`=RX_NOT_FULL (`rx_count < 4`). |
@@ -164,9 +168,14 @@ k+1 and synchronous logic uses it at k+2.
 
 The management port uses SPI Mode 0 (`CPOL=0, CPHA=0`, MSB first). SCLK, MOSI and CS_N are inputs synchronized by two flip-flops. The slave consumes their pre-edge second-stage values. Deselecting aborts any partial trailing byte or word and preserves completed writes. Allow at least six chip clocks with CS_N high between frames and keep SCLK low at selection.
 
+The parser arms after two consecutive synchronized CS_N high samples.
+A single high sample aborts a partial frame and leaves the parser disarmed.
+Both CS_N stages reset high, so the first frame can start with CS_N held low
+through reset. Keep SCLK low until that frame starts.
+
 **MISO is an output.** The rising `clk` edge detecting a synchronized SCLK fall updates `miso_q`. Synchronous deselection or reset clears it. For a DMEM request on edge N the SRAM or queued word is latched into `read_q` on N+1, ahead of the first synchronized fall at N+3. No SRAM data or bit selector drives the pin combinationally.
 
-**Digital simulation boundary** is `SCLK ≤ clk/6` (8 MHz at nominal 48 MHz) with at least three chip clocks high and three low. The tests use ideal pin timing. Synchronization phase, board delays, jitter, host setup/hold and duty cycle determine the usable board rate. H-02: slow-corner arrival from the clock launching registered MISO is 3.359556 ns, in addition to edge recognition. Start at 1 MHz and measure at the host pins before increasing it. See [routed timing and sensitivity](SIGNOFF.md).
+**Digital simulation boundary** is `SCLK ≤ clk/6` (8 MHz at nominal 48 MHz) with at least three chip clocks high and three low. The tests use ideal pin timing. Synchronization phase, board delays, jitter, host setup/hold and duty cycle determine the usable board rate. Start at 1 MHz and measure at the host pins before increasing it. See [routed timing and sensitivity](SIGNOFF.md).
 
 ### Host Command Table (`CMD[7:0]`)
 | `CMD` | Name | Frame (MOSI → MISO) | Exact Behavior |
@@ -194,7 +203,7 @@ The management port uses SPI Mode 0 (`CPOL=0, CPHA=0`, MSB first). SCLK, MOSI an
 |---|---|---|---|---|
 | `0x00` | `PIN_OWN_MASK` | RW (halted) | `16'h0000` | `[7:0]=c0_own`, `[15:8]=c1_own` (effective `c1_own = data[15:8] & ~data[7:0]`) |
 | `0x01` | `AUX_OWN_MASK` | RW (halted) | `16'h0000` | `[5:0]=c0_aux_own`, `[13:8]=c1_aux_own` (effective `c1_aux_own = data[13:8] & ~data[5:0]`) |
-| `0x02` | `SYS_CFG` | RW | `16'h1C00` | `[3:0]=AUX_SYNC_BYPASS`, `[8]=EXT_RUN_GATE`, `[9]=ALLOW_UNBOUNDED_EVT`, `[10]=IRQ_EN_RX`, `[11]=IRQ_EN_FAULT`, `[12]=IRQ_EN_SW` (others `0`) |
+| `0x02` | `SYS_CFG` | RW | `16'h1C00` | `[3:0] reserved (reads zero, ignores writes)`, `[8]=EXT_RUN_GATE`, `[9]=ALLOW_UNBOUNDED_EVT`, `[10]=IRQ_EN_RX`, `[11]=IRQ_EN_FAULT`, `[12]=IRQ_EN_SW` (others `0`) |
 | `0x03` | `CRC_POLY_LO` | RW | `16'h0000` | `crc_poly[15:0]` |
 | `0x04` | `CRC_POLY_HI` | RW | `16'h0000` | `crc_poly[31:16]` |
 | `0x05` | `CRC_INIT_LO` | RW | `16'h0000` | `crc_seed[15:0]` |
@@ -230,7 +239,7 @@ The management port uses SPI Mode 0 (`CPOL=0, CPHA=0`, MSB first). SCLK, MOSI an
 | Firmware | Clock budget | Digital test condition |
 |---|---|---|
 | UART 8N1 | 417 or 48 clocks per bit | Nominal 115,200 baud or 1 Mbaud, RX tested with ±1% skew |
-| SPI master and slave | 24, 12 or 6 clocks per half-period | Modes 0–3 at 1, 2 and 4 MHz |
+| SPI master and slave | 24, 12 or 6 clocks per half-period | Modes 0–3 at 1, 2 and 4 MHz. The slave also runs at 100 kHz with 240 clocks per half-period. |
 | I²C master | `HOLD=60` in the routed regression | Repeated START, 197-clock stretch and NACK handling |
 | USB low-speed packets | 32 clocks per bit | 1.5 Mbit/s nominal, RX tested with ±1.5% skew |
 | UART to SPI bridge | 48 clocks per UART bit, 24 per SPI bit | One pair of bytes per 16-bit transaction |
@@ -238,7 +247,7 @@ The management port uses SPI Mode 0 (`CPOL=0, CPHA=0`, MSB first). SCLK, MOSI an
 
 The [I²C model fixture](../tools/test_toolchain.py) writes `A0 42`, sends a
 repeated START and `A1`, then receives `A6 39`. Without stretching, SCL rises
-are 485–495 clocks apart for `HOLD=236` and 133–143 for `HOLD=60`, excluding
-the repeated-START gaps of 729 and 201 clocks. Instruction overhead contributes
-to both periods. See [firmware](../programs/README.md) for wiring and
+are 487–497 clocks apart for `HOLD=236` and 135–145 for `HOLD=60`, excluding
+the repeated-START gaps of 731 and 203 clocks. Both periods include instruction
+overhead and the two-clock input synchronization delay. See [firmware](../programs/README.md) for wiring and
 [verification](VERIFICATION.md) for the routed test cases.

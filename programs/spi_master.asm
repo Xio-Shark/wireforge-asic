@@ -48,9 +48,9 @@ bit1:
     PIN_SET 0, 3
     PIN_MASK_OUT R0, 2
     SHR R0, 1
-    SHL R1, 1
     WAIT_DL
     PIN_SET 0, 3
+    SHL R1, 1                ; sample MISO two clocks after the edge, as in phase 0
     PIN_GET R1, 2
     DJNZ R2, bit1
 finish:

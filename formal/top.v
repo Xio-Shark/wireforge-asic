@@ -23,6 +23,9 @@ module top_safety(input wire clk);
 module top_safety(input wire clk, rst_n, ena, input wire [7:0] ui_in, uio_in);
 `endif
   wire [7:0] uio_oe, uio_out, uo_out;
+  wire [7:0] ui_first, ui_second, uio_first, uio_second;
+  wire [11:0] observed_pins;
+  wire qualified;
   wire registered_miso, issued, requested;
   wire [1:0] runs, dones, writes, accesses;
   wire [1:0] loads, resets;
@@ -33,6 +36,8 @@ module top_safety(input wire clk, rst_n, ena, input wire [7:0] ui_in, uio_in);
   tt_um_xioshark_wireforge dut (
       .clk(clk), .rst_n(rst_n), .ena(ena), .ui_in(ui_in), .uio_in(uio_in),
       .uio_oe(uio_oe), .uio_out(uio_out), .uo_out(uo_out),
+      .observed_pins(observed_pins), .qualified(qualified),
+      .ui_first(ui_first), .ui_second(ui_second), .uio_first(uio_first), .uio_second(uio_second),
       .registered_miso(registered_miso), .issued(issued), .requested(requested),
       .runs(runs), .dones(dones), .writes(writes), .accesses(accesses),
       .load_requests(loads), .resets(resets), .faults0(faults0), .faults1(faults1),
@@ -46,7 +51,7 @@ module top_safety(input wire clk, rst_n, ena, input wire [7:0] ui_in, uio_in);
   wire [5:0] c1_aux_eff = aux1 & aux_mask1;
 
   // No power-up state assumptions. Reset can also be reasserted mid-run.
-  reg sampled = 0;
+  reg sampled = 0, reset_seen = 0;
   always @(posedge clk) begin
     sampled <= 1;
     if (sampled && !$past(rst_n)) begin
@@ -59,6 +64,26 @@ module top_safety(input wire clk, rst_n, ena, input wire [7:0] ui_in, uio_in);
       cover (rst_n && uo_out == 8'h02 && runs == 0 && uio_oe == 0 && uio_out == 0); // reset
 `endif
     end
+    if (!rst_n) reset_seen <= 1;
+    // No input stability or initial reset assumption. Check both sampled
+    // stages, including the reset bubble on either of the previous edges.
+    assert (observed_pins == {ui_second[7:4], uio_second});
+    if (sampled) begin
+      assert ({ui_first,uio_first} == $past(rst_n ? {ui_in,uio_in} : 16'h0400));
+      assert ({ui_second,uio_second} == $past(rst_n ? {ui_first,uio_first} : 16'h0400));
+      if ($past(sampled) && $past(rst_n) && $past(rst_n,2)) begin
+        assert (observed_pins == $past({ui_in[7:4],uio_in},2));
+`ifndef BUS_WITNESS
+        cover (reset_seen && &observed_pins && !ui_in && !uio_in); // cdc_toggle
+`endif
+      end
+    end
+`ifndef BUS_WITNESS
+    if (sampled && $past(sampled) && $past(rst_n) && $past(rst_n,2)) begin
+      cover (reset_seen && !ui_second[2] && qualified && $past(ui_second[2]) && $past(ui_second[2],2)); // cs_ready
+      cover (reset_seen && !ui_second[2] && !qualified && $past(ui_second[2]) && !$past(ui_second[2],2)); // cs_glitch
+    end
+`endif
     assert (uo_out[0] == registered_miso && issued == requested);
     assert ((own0 & own1) == 0 && (aux_mask0 & aux_mask1) == 0);
     assert ((c0_oe_eff & c1_oe_eff) == 0 && (c0_aux_eff & c1_aux_eff) == 0);

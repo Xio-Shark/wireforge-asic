@@ -39,6 +39,8 @@ def main():
     change("flipped_state.tsv", lambda b: b.replace(b"host.miso_q", b"host.other"), check.equivalent)
     change("gate_ports.txt", drop_line, check.equivalent)
     change("gate_proof.log", lambda b: b.replace(b"SUCCESS!", b"FAIL!", 1), check.equivalent)
+    change("direct.ys", lambda b: b + b"abc -g simple\n", check.equivalent)
+    change("direct.log", lambda b: b.replace(b"SUCCESS!", b"FAIL!", 1), check.equivalent)
     change("flipped_step.vcd", lambda b: b.replace(b"0v1\n", b"1v1\n", 1), check.equivalent)
     change("equiv.log", lambda b: b.replace(b"uo_out[1]", b"uo_out[0]"), check.equivalent)
 

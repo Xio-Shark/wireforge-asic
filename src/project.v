@@ -25,7 +25,17 @@ module tt_um_xioshark_wireforge (
   /* verilator lint_on DECLFILENAME */
   wire _unused = ena;
   wire [3:0] aux_in_eff;
-  wire [11:0] pins = {aux_in_eff, uio_in};
+  (* async_reg = "true" *) reg [7:0] uio_sync1_q, uio_sync2_q;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      uio_sync1_q <= 8'h00;
+      uio_sync2_q <= 8'h00;
+    end else begin
+      uio_sync1_q <= uio_in;
+      uio_sync2_q <= uio_sync1_q;
+    end
+  end
+  wire [11:0] pins = {aux_in_eff, uio_sync2_q};
   reg [11:0] prev_pins;
   wire [7:0] c0_own, raw_c1_own;
   wire [5:0] c0_aux, raw_c1_aux;

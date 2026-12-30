@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Functional post-route simulation of the frozen P7A snapshot. No shared checkout.
+# Functional post-route simulation of the frozen m5_v2 snapshot. No shared checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 jobs=${GLS_JOBS:-8}
 [[ $jobs =~ ^([1-9]|1[0-5])$ ]] || { echo "GLS_JOBS must be 1..15" >&2; exit 2; }
-sha=d0a851205c19e3bfac814e300b2f7ba17455d9efcda5b74b121c6754dd39efec
-gds=0301dfdbe60eb7aaa089e6d3512e7b8267c8fe058cb0f69c73c045c05ea3afe8
-snapshot=m4_final-ngxkviv8
+read -r snapshot sha gds frozen < <(python3 -B -c '
+import json
+f = json.load(open("scripts/m5_v2.json"))
+print(f["snapshot"], f["netlist"], f["gds"], f["inputs"])')
+[[ $snapshot =~ ^m5_v2-[[:alnum:]]{8}$ ]]
+for hash in "$sha" "$gds" "$frozen"; do [[ $hash =~ ^[a-f0-9]{64}$ ]]; done
 remote() {
     timeout "$1" ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=15 \
         -o ServerAliveCountMax=3 dev172 "${@:2}"
 }
-run=$(remote 60 "bash -se -- $sha $gds $snapshot" <<'REMOTE'
+run=$(remote 60 "bash -se -- $sha $gds $snapshot $frozen" <<'REMOTE'
 set -euo pipefail
 cd "$HOME/work/competitions/wireforge-asic"
 nl=m2/$3/tt_submission/tt_um_xioshark_wireforge.v
@@ -20,23 +23,23 @@ echo "$1  $nl" | sha256sum --quiet -c -
 echo "$2  ${nl%.v}.gds" | sha256sum --quiet -c -
 (
     cd "m2/$3"
-    echo 'f5718cecf4c4cebeac307a7ee24f886f778a1a3285f4ae13deaf2a30ae77f042  inputs.sha256' | sha256sum --quiet -c -
+    echo "$4  inputs.sha256" | sha256sum --quiet -c -
     sha256sum --quiet -c inputs.sha256
 )
 mkdir -p gls
-dir=$(mktemp -d gls/m4_final-XXXXXXXX)
+dir=$(mktemp -d gls/m5_v2-XXXXXXXX)
 mkdir "$dir/test"
 install -m 444 "$nl" "$dir/test/gate_level_netlist.v"
 echo "$1  $dir/test/gate_level_netlist.v" | sha256sum --quiet -c -
 echo "$dir"
 REMOTE
 )
-[[ $run =~ ^gls/m4_final-[[:alnum:]]{8}$ ]] || { echo "Invalid run path" >&2; exit 1; }
+[[ $run =~ ^gls/m5_v2-[[:alnum:]]{8}$ ]] || { echo "Invalid run path" >&2; exit 1; }
 dest="work/competitions/wireforge-asic/$run"
 echo "GLS dev172:~/$dest"
 COPYFILE_DISABLE=1 tar --format=ustar -cf - test/{Makefile,tb.v,test*.py,sram_model/*.v} tools/{asm,golden,mutate}.py programs/*.asm |
     remote 90 "cd $dest && tar --no-same-owner -xf -"
-remote 3700 "cd $dest && timeout 3600 bash -se -- $sha $jobs $gds $snapshot" <<'REMOTE'
+remote 7400 "cd $dest && timeout 7200 bash -se -- $sha $jobs $gds $snapshot" <<'REMOTE'
 set -euo pipefail
 root="$HOME/work/competitions/wireforge-asic"
 export PATH="$root/venv/bin:$HOME/opt/oss-cad-suite/bin:$PATH"
@@ -54,7 +57,7 @@ done
 echo "$1  test/gate_level_netlist.v" | sha256sum --quiet -c -
 sha256sum test/{Makefile,tb.v,test*.py,sram_model/*.v,gate_level_netlist.v} tools/{asm,golden,mutate}.py programs/*.asm > inputs.sha256
 
-# Verify the shared testbench, model and tool inputs against the P7A manifest.
+# Verify the shared testbench, model and tool inputs against the V2 manifest.
 grep -E '  (test/|tools/(asm|golden)\.py$)' "$root/m2/$4/inputs.sha256" | sha256sum --quiet -c -
 
 cat > test/observe_collision.py <<'PY'
@@ -171,7 +174,7 @@ if name.startswith(("usb_ls_", "inline_")):
         async def fetch(self, bank, addr, count, **kwargs):
             words = await super().fetch(bank, addr, count, **kwargs)
             if self.frame is not None and "tap_cycles" in self.frame and bank == 2 and addr == 0:
-                cycle = 4  # CAP_CTL in mitm_relay_c0
+                cycle = 2  # CAP_CTL at 4 samples the pad from 2
                 events = []
                 for word in words:
                     cycle += (word >> 16) + 1
@@ -197,9 +200,9 @@ import xml.etree.ElementTree as ET
 
 from tools.mutate import ALL, SUITE
 
-edges = dict(host_and_memories=26516, dual_core_and_trace=18885,
-             step_pause_fifos_and_resume=7823, arbitration_and_rearm=515927,
-             alu_pins_waits_and_faults=23627, timeouts_events_and_crc=23951,
+edges = dict(selected_during_reset=791, host_and_memories=26516, dual_core_and_trace=18501,
+             step_pause_fifos_and_resume=7823, arbitration_and_rearm=515925,
+             alu_pins_waits_and_faults=23631, unbounded_evt_csr_timeout=6709, timeouts_events_and_crc=23951,
              concurrent_traffic=21781)
 
 
@@ -242,7 +245,7 @@ def decode_usb(frame):
 def run_make(cmd, env, log, xml, expected):
     start = monotonic()
     with log.open("w") as output:
-        proc = subprocess.run(cmd, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=1800)
+        proc = subprocess.run(cmd, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=5400)
     elapsed = round(monotonic() - start, 3)
     text = log.read_text()
     require(proc.returncode == 0, f"{log}\n{text[-2400:]}")
@@ -290,9 +293,9 @@ def run_make(cmd, env, log, xml, expected):
 def run_single():
     # One unfiltered make and one vvp. Use the original test modules and
     # default sim_build/gl and results.xml, separate from all shard outputs.
-    env = dict(os.environ, GATES="yes", SIM="icarus", WAVES="0")
+    env = dict(os.environ, GLS_JOBS="1", GATES="yes", SIM="icarus", WAVES="0")
     run = run_make(["make", "-C", "test"], env, Path("single.log"), Path("test/results.xml"), ALL)
-    return dict(run, passed=len(run["cases"]), failed=0, skipped=0, processes=1)
+    return dict(run, passed=len(run["cases"]), failed=0, skipped=0, jobs=int(env["GLS_JOBS"]), processes=1)
 
 
 def run_case(case):
@@ -304,7 +307,7 @@ def run_case(case):
     cmd = ["make", "-C", "test", "GATES=yes", "SIM=icarus", "WAVES=0",
            "COCOTB_TEST_MODULES=gls_case", f"SIM_BUILD={folder.relative_to('test')}/build",
            f"COCOTB_RESULTS_FILE={xml.relative_to('test')}"]
-    env = dict(os.environ, GLS_CASE=case, GLS_TRACE=str(trace.resolve()))
+    env = dict(os.environ, GLS_JOBS=jobs, GLS_CASE=case, GLS_TRACE=str(trace.resolve()))
     run = run_make(cmd, env, folder / "make.log", xml, {case})
     row, = run.pop("cases")
     rows = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
@@ -314,7 +317,7 @@ def run_case(case):
 
 
 sha, jobs, rev, gds, snapshot = sys.argv[1:]
-require(len(ALL) == 15 and set(edges) == set(SUITE["test"]), "unexpected suite")
+require(len(ALL) == 20 and set(edges) == set(SUITE["test"]), "unexpected suite")
 replay = run_case("observe_collision.observe")
 require(replay["clocks"] == 2188, "incomplete collision replay")
 # The two modes overlap in wall time, but never share a build, XML or simulator.
@@ -331,7 +334,8 @@ require({c["case"]: c["clocks"] for c in cases} ==
 waves = [str(p) for p in Path("test").rglob("*") if p.suffix in (".fst", ".vcd", ".lxt", ".lxt2")]
 require(not waves, f"unexpected waveform files: {waves}")
 lockstep = sum(c["clocks"] for c in cases if c["case"].startswith("test."))
-require(lockstep == 638510, "incomplete lockstep")
+require(sum(c["clocks"] for c in cases) == 1716985, "incomplete protocol coverage")
+require(lockstep == 645628, "incomplete lockstep")
 images = {r["program"] for c in cases for r in c["firmware"]}
 require(len(images) == 11 and images == {p.stem for p in Path("programs").glob("*.asm")},
         "incomplete firmware set")
@@ -341,12 +345,15 @@ for c in cases:
                 and all(f["runs"] for f in c["usb"]), "missing USB waveforms")
         for frame in c["usb"]:
             decode_usb(frame)
-    if "inline_" in c["case"]:
-        require(len(c["mitm"]) == 5 and all(f["events"] for f in c["mitm"]), "missing capture")
-        require([f["tap_cycles"] for f in c["mitm"]] == [[1415], [1414], [1416], [], []],
+    if c["case"] == "test_protocols.inline_crc8_capture_and_glitch":
+        require(len(c["mitm"]) == 14 and all(f["events"] for f in c["mitm"]), "missing capture")
+        require([f["tap_cycles"] for f in c["mitm"]] == [[1444], [1445], [1446]] * 4 + [[], []],
                 "unexpected tap cycles")
         for frame in c["mitm"]:
             decode_capture(frame)
+        for i, frame in enumerate(c["mitm"][:12]):
+            require(frame["upstream_hex"] == "d335ff50" and frame["downstream_hex"] ==
+                    ("d335ef50" if i % 3 == 1 else "d335ff50"), "wrong captured MITM data")
 inputs = {path: digest for digest, path in (line.split() for line in Path("inputs.sha256").read_text().splitlines())}
 current = Path("test/observation.json").read_bytes()
 collision = dict(
@@ -364,9 +371,9 @@ report = dict(run=Path.cwd().name, sha256=sha, gds_sha256=gds, pdk=os.environ["P
               single_process=single, waveform_files=waves,
               timebase="Active cycle 0 follows Pins.boot. USB runs are [start, end_exclusive, D-/D+]. "
                        "TX uses the driven bus and RX uses stimulus. J=2 K=1 SE0=0. "
-                       "MITM cycle = 4 + cumulative(delta + 1). Pins are packed UIO/AUX samples.")
+                       "MITM cycle = 2 + cumulative(delta + 1). Pins are packed UIO/AUX samples.")
 Path("summary.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-print(f"PASS {len(cases)}/15, {len(images)} firmware, {lockstep} lockstep edges, {wall}s")
+print(f"PASS {len(cases)}/20, {len(images)} firmware, {lockstep} lockstep edges, {wall}s")
 PY
 python run_gls.py "$1" "$2" "$rev" "$3" "$4"
 nl="$root/m2/$4/tt_submission/tt_um_xioshark_wireforge.v"
@@ -378,7 +385,7 @@ sha256sum test/gls_case.py run_gls.py single.log test/results.xml test/cases/*/{
 sha256sum --quiet -c results.sha256
 REMOTE
 
-mkdir -p artifacts
+mkdir -p artifacts/v2-p2
 tmp=$(mktemp artifacts/gls_summary.XXXXXXXX)
 remote 60 "cd $dest && sha256sum --quiet -c results.sha256 && cat summary.json" > "$tmp"
 python3 -B - "$tmp" "$sha" "$gds" "$run" "$snapshot" <<'PY'
@@ -391,7 +398,7 @@ tmp = Path(sys.argv[1])
 report = json.loads(tmp.read_text())
 if (report["sha256"] != sys.argv[2] or report["gds_sha256"] != sys.argv[3]
         or report["run"] != Path(sys.argv[4]).name or report["snapshot"] != sys.argv[5]
-        or report["passed"] != 15 or report["single_process"]["passed"] != 15):
+        or report["passed"] != 20 or report["single_process"]["passed"] != 20):
     sys.exit("Wrong snapshot, run or test count")
 for name, digest in report["inputs_sha256"].items():
     actual = sys.argv[2] if name == "test/gate_level_netlist.v" else hashlib.sha256(Path(name).read_bytes()).hexdigest()
@@ -400,5 +407,6 @@ for name, digest in report["inputs_sha256"].items():
 fault = tmp.with_name(tmp.name + ".fault.json")
 fault.write_text(json.dumps(report["fault_own"], indent=2, sort_keys=True) + "\n")
 fault.replace("artifacts/gls_fault_own.json")
+Path("artifacts/v2-p2/gls_summary.json").write_bytes(tmp.read_bytes())
 tmp.replace("artifacts/gls_summary.json")
 PY

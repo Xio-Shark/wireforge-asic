@@ -1,4 +1,4 @@
-"""WireForge v0.2 tests. Protocol peers only see pins and transferred bytes."""
+"""WireForge v0.3 tests. Protocol peers only see pins and transferred bytes."""
 
 from pathlib import Path
 import random
@@ -270,15 +270,22 @@ def test_ownership_bus_aux_and_reset():
     assert chip.imem[1][0] == 0x5021
 
 
-def test_aux_sync_bypass_and_pin_bus():
+def test_unconditional_sync_and_pin_bus():
     chip = machine("PIN_RD_BUS R0\nPIN_RD_BUS R1\nPIN_GET R0,8\nPIN_RD_BUS R2\nHALT")
-    chip.sync_bypass = 0x20
-    chip.step(IDLE, 0)
-    chip.step(0xFC, 0x42)
-    chip.step(0xFC, 0x56)
-    chip.step(0xFC, 0)
-    chip.step(0xFC, 0x56)
-    assert chip.cores[0].regs[:3] == [0x2043, 0x2056, 0xF056]
+    chip.write_csr(2, 0x1C0F)
+    assert chip.read_csr(2) == 0x1C00
+    for ui, uio, pins in [
+        (0xAC, 0x42, 0),
+        (0xFC, 0x56, 0),
+        (0x5C, 0, 0xA42),
+        (0x0C, 0xFF, 0xF56),
+        (0x0C, 0, 0x500),
+    ]:
+        chip.step(ui, uio)
+        assert chip.pins == pins
+    assert chip.cores[0].regs[:3] == [1, 0xA042, 0x5000]
+    chip.step(255, 255, rst_n=False)
+    assert chip.uio_sync1 == chip.uio_sync2 == chip.pins == 0
 
 
 def test_shift_primitives_with_default_direction():
@@ -305,7 +312,11 @@ def test_shift_primitives_with_default_direction():
 )
 def test_pin_condition_on_last_poll(mode, before, after):
     chip = machine(f"WAIT_PIN {mode},0,1\nIRQ\nHALT")
-    run(chip, 16, before)
+    chip.control(0)
+    run(chip, 2, before)
+    chip.control(1)
+    run(chip, 14, before)
+    run(chip, 2, after)
     assert chip.cores[0].ex_pc == 0
     chip.step(IDLE, after)
     assert not chip.cores[0].flag(TO)
@@ -435,8 +446,8 @@ def test_capture_trigger_count_and_stop():
     chip.capture = Capture(mask=3, trigger_mask=3, trigger_value=2)
     run(chip, 3)
     run(chip, 3, 5)
-    run(chip, 1, 2)
-    assert chip.events == 8 and chip.dmem[:2] == [0x10005, 0x20002]
+    run(chip, 3, 2)
+    assert chip.events == 8 and chip.dmem[:2] == [0x30005, 0x20002]
     run(chip, 4, 2)
     run(chip, 2, 3)
     assert chip.events == 0 and not chip.capture.armed
@@ -450,7 +461,7 @@ def test_capture_capacity():
     for t in range(1, 521):
         chip.step(IDLE, t & 1)
     assert chip.capture.count == 512
-    assert chip.dmem == [1, 0] * 256
+    assert chip.dmem == [0x20001, 0] + [1, 0] * 255
     assert chip.read_csr(0x14) == 0x4200 and chip.status_bytes()[3] == 2
 
 
@@ -572,15 +583,14 @@ def test_host_raw_commands_and_error_cleanup():
 
 
 def test_reset_defaults_and_capture_stall():
-    chip = machine("SHIN_MSB R0,1,0,0\nCRC_RST\nWAIT_EVT 2,0")
-    run(chip, 4, 2)
+    chip = machine("NOP\nSHIN_MSB R0,1,0,0\nCRC_RST\nWAIT_EVT 2,0")
+    run(chip, 5, 2)
     assert chip.cores[0].regs[0] == 1 and chip.crc.state == 0
-    assert chip.cores[0].ex_pc == 2 and chip.cores[0].age == 1
+    assert chip.cores[0].ex_pc == 3 and chip.cores[0].age == 1
     chip = machine("DM_ADDR R0\nDM_LD_LO R1")
     chip.capture = Capture(1, 1, 1)
     chip.control(0x21)
-    run(chip, 2)
-    run(chip, 1, 1)
+    run(chip, 3, 1)
     assert chip.port == "capture" and chip.cores[0].ex_pc == 1
     run(chip, 2, 1)
     assert chip.cores[0].regs[1] == 1
@@ -630,6 +640,16 @@ def test_uart_rx(period, skew):
     assert not chip.cores[0].faults
 
 
+@pytest.mark.parametrize("idle", range(4095, 4107))
+def test_uart_rx_timeout_rearm(idle):
+    # uart_rx already tests the low level again after its WAIT_PIN timeout.
+    chip = device("uart_rx", 0)
+    run(chip, idle, 1)
+    for bit in "0110000001":  # 0x03, LSB first, with start and stop
+        run(chip, 48, int(bit))
+    assert list(chip.cores[0].rx) == [3] and not chip.irq_sw_sticky
+
+
 def test_uart_framing_error():
     chip = device("uart_rx", 0)
     run(chip, 50, 1)
@@ -677,7 +697,7 @@ def test_spi_master(mode, half):
 
 
 @pytest.mark.parametrize("mode", range(4))
-@pytest.mark.parametrize("half", [6, 12, 24])
+@pytest.mark.parametrize("half", [6, 12, 24, 35, 60, 64, 240])
 def test_spi_slave(mode, half):
     outgoing, incoming = b"\xc3\x69", b"\x25\xe2"
     chip = device("spi_slave", 4, outgoing, MODE=mode)
@@ -707,6 +727,7 @@ def test_spi_slave(mode, half):
         assert result == tx
         assert chip.step(IDLE, idle)[2] == 0
     assert bytes(chip.cores[0].rx) == incoming and not chip.cores[0].faults
+    assert not chip.irq_sw_sticky
 
 
 def i2c_bus(stretch=0, nack=None, hold=236):
@@ -899,14 +920,21 @@ def test_register_crc_feed_and_high_timer():
     assert chip.cores[0].regs[1:3] == [5, 0x9A]
 
 
-def test_spi_slave_stalled_clock_releases_miso():
-    chip = device("spi_slave", 4, b"\x55")
-    run(chip, 24, 8)
-    run(chip, 20, 0)
-    assert chip.outputs()[2] == 4
-    run(chip, 4100, 0)
-    assert chip.outputs()[2] == 0 and chip.cores[0].done
-    assert chip.cores[0].flag(TO) and not chip.cores[0].rx
+@pytest.mark.parametrize("mode", range(4))
+@pytest.mark.parametrize("edges", [5, 6])
+def test_spi_slave_abort_and_stalled_clock(mode, edges):
+    chip = device("spi_slave", 4, b"\x55", MODE=mode)
+    bus = mode >> 1
+    run(chip, 24, bus | 8)
+    run(chip, 12, bus)
+    for _ in range(edges):
+        bus ^= 1
+        run(chip, 6, bus)
+    run(chip, 4100, bus)
+    assert chip.outputs()[2] == 4 and not chip.irq_sw_sticky
+    run(chip, 48, bus | 8)
+    assert chip.outputs()[2] == 0 and chip.irq_sw_sticky
+    assert chip.cores[0].run and not chip.cores[0].rx
 
 
 @pytest.mark.parametrize("mode", range(4))
@@ -1012,12 +1040,12 @@ def test_alu_flag_masks(instruction, a, b, result, flags):
     ],
 )
 def test_single_ended_shift(instruction, a, pins, result, out, oe, flags):
-    chip = machine(instruction)
-    chip.write_csr(2, 15)
+    chip = machine("NOP\n" + instruction)
     c = chip.cores[0]
     c.own, c.regs[1], c.flags = 4, a, TO | N | Z
+    chip.step(IDLE | (pins >> 8) << 4, pins & 255)
     chip.step(IDLE, 0)
-    assert chip.step(IDLE | (pins >> 8) << 4, pins & 255) == (2, out, oe)
+    assert chip.step(IDLE, 0) == (2, out, oe)
     assert c.regs[1] == result and c.flags == TO | flags
 
 
@@ -1047,10 +1075,10 @@ def test_shout_diff(direction, od, a, result, out, oe, flags):
     [(0, 0, 0xAB01, Z), (1, 0, 0xAB80, C), (0, 1, 0xAB00, 0), (1, 1, 0xAB01, Z | C | N)],
 )
 def test_shin_diff(dp, dm, result, flags):
-    chip = machine("SHIN_DIFF R0,2,1,1")
+    chip = machine("NOP\nSHIN_DIFF R0,2,1,1")
     c = chip.cores[0]
     c.flags, c.regs[0] = TO | N | Z, 0xAB01
-    run(chip, 2, dp << 2 | dm << 3)
+    run(chip, 3, dp << 2 | dm << 3)
     assert (c.regs[0], c.flags) == (result, TO | flags)
 
 
@@ -1149,7 +1177,7 @@ def test_all_csr_addresses_over_spi():
     assert [host.rd_csr(i) for i in range(0x16)] == [
         0xCA35,
         0x350A,
-        0x1F0F,
+        0x1F00,
         0x1234,
         0x5678,
         0x9ABC,
@@ -1161,7 +1189,7 @@ def test_all_csr_addresses_over_spi():
     ] + [0] * 11
     assert chip.crc.poly == 0x56781234 and chip.crc.seed == 0xDEF09ABC
     assert chip.crc.width == 32 and chip.crc.reflected
-    assert chip.sync_bypass == 0xF0 and chip.allow_unbounded_evt and chip.external_gate
+    assert chip.allow_unbounded_evt and chip.external_gate
     assert chip.step(255, 255, rst_n=False) == (2, 0, 0)
     assert chip.sync1 == chip.sync2 == 4 and chip.crc.state == 0
     assert [chip.read_csr(i) for i in range(0x16)] == [0, 0, 0x1C00, 0, 0, 0, 0, 7] + [0] * 14
@@ -1440,7 +1468,7 @@ def test_pin_level_dmem_collision_and_drain(monkeypatch, write):
 
     def inject_edge(ui, uio):
         offset = chip.cycle + 1 - start - collision
-        result = tick(ui, int(offset >= 0))
+        result = tick(ui, int(offset >= -2))
         if 0 <= offset <= 4:
             trace.append((chip.port, len(chip.capture.fifo), chip.dmem[7], b.ptr))
         return result
@@ -1479,7 +1507,8 @@ def test_full_rate_capture_during_spi(monkeypatch, write, length):
     def toggle(ui, uio):
         t = chip.cycle + 1 - start
         n = max(0, min(length, t - collision + 1))
-        result = tick(ui, n & 255)
+        # Advance pad changes by two clocks to collide at the same SRAM edge.
+        result = tick(ui, max(0, min(length, t - collision + 3)) & 255)
         if chip.port == "host":
             grants.append(t)
         if t == collision:
@@ -1652,23 +1681,26 @@ def test_capture_rearm_stop_and_packed_aux_inputs():
     chip.write_csr(8, 0xFFF)
     chip.control(0x20)
     chip.step(0xFC, 0xA5)
-    assert chip.pins == 0x5A5 and chip.bus == 0x50A5
+    assert chip.pins == chip.bus == 0
     chip.step(0xFC, 0xA5)
+    assert chip.pins == chip.bus == 0
     chip.step(0xFC, 0xA5)
-    assert chip.dmem[:2] == [0x05A5, 0x10FA5] and chip.events == 0
+    assert chip.pins == 0xFA5 and chip.bus == 0xF0A5
+    assert chip.dmem[:2] == [0x20FA5, 0] and chip.events == 0
     chip.control(0x20)
     assert chip.read_csr(0x14) == 0x8000 and chip.capture.delta == 0
-    chip.step(0xFC, 0xA5)
     chip.step(0xFC, 0)
-    assert chip.dmem[:2] == [0x10F00, 0x10FA5] and chip.capture.count == 1
+    chip.step(0xFC, 0)
+    chip.step(0xFC, 0)
+    assert chip.dmem[:2] == [0x20F00, 0] and chip.capture.count == 1
     chip.imem[0][:4] = asm.assemble("CAP_CTL 3\nCAP_CTL 1\nCAP_CNT R0\nHALT")
     chip.control(1)
-    chip.step(0xFC, 0)
-    chip.step(0xFC, 1)
-    assert chip.read_csr(0x14) == 1
     chip.step(0xFC, 2)
-    assert chip.read_csr(0x14) == 0x8000 and chip.capture.previous == 0xF02
     chip.step(0xFC, 3)
+    assert chip.read_csr(0x14) == 1
+    chip.step(0xFC, 4)
+    assert chip.read_csr(0x14) == 0x8000 and chip.capture.previous == 0xF02
+    chip.step(0xFC, 5)
     assert chip.dmem[0] == 0xF03 and chip.cores[0].regs[0] == 0
     assert chip.read_csr(0x14) == 0x8001
 
@@ -1680,6 +1712,7 @@ def test_capture_delta_saturates_and_trigger_wins_over_clear():
     run(chip, 65537, 2)
     assert chip.capture.delta == 0xFFFF and chip.capture.previous == 2
     assert chip.capture.count == chip.events == 0
+    run(chip, 1, 3)
     chip.imem[0][:2] = asm.assemble("CLR_EVT 3\nWAIT_EVT 3")
     chip.control(1)
     run(chip, 1, 2)
@@ -1688,6 +1721,42 @@ def test_capture_delta_saturates_and_trigger_wins_over_clear():
     assert chip.event_pulse == chip.events == 8
     run(chip, 1, 3)
     assert chip.event_pulse == chip.events == 0 and chip.cores[0].ex_pc == 2
+
+
+@pytest.mark.parametrize("timeout", [1, 2, 63])
+def test_bounded_evt_with_infinite_enabled(timeout):
+    chip = machine(f"WAIT_EVT 0,{timeout}\nHALT")
+    chip.write_csr(2, 0x1E00)
+    c = chip.cores[0]
+    run(chip, 16 * timeout)
+    assert c.age == 16 * timeout - 1 and c.ex_pc == 0 and not c.flag(TO)
+    run(chip, 1)
+    assert c.age == 0 and c.ex_pc == 1 and c.flag(TO)
+
+
+def test_unbounded_evt_cleared_over_spi(monkeypatch):
+    chip = machine("WAIT_EVT 0\nBR TO,expired\nHALT\nexpired: IRQ\nHALT")
+    host, _ = connect(chip)
+    host.wr_csr(2, 0x1E00)
+    c = chip.cores[0]
+    run(chip, 4110)
+    assert c.age == 4095 and c.ex_pc == 0 and not c.flag(TO)
+    # Capture both sides of the actual WR_CSR commit in the wire transport.
+    step, samples = chip.step, []
+
+    def trace(ui, uio):
+        result = step(ui, uio)
+        samples.append((chip.allow_unbounded_evt, c.ex_pc, c.age, c.flag(TO), chip.irq_n))
+        return result
+
+    monkeypatch.setattr(chip, "step", trace)
+    host.wr_csr(2, 0x1C0F)
+    assert samples[193:196] == [
+        (True, 0, 4095, False, 1),
+        (False, 0, 4095, False, 1),
+        (False, 1, 0, True, 1),
+    ]
+    assert samples[198][4] == 0 and chip.read_csr(2) == 0x1C00
 
 
 def test_sys_cfg_run_gate_and_infinite_evt_via_csr():
@@ -1728,6 +1797,7 @@ def test_100k_dual_core_model_invariants():
         chip.write_csr(0, rng.getrandbits(16))
         chip.write_csr(1, rng.getrandbits(16))
         chip.write_csr(2, 0x1C00 | rng.getrandbits(4))
+        assert chip.read_csr(2) == 0x1C00
         for addr in range(3, 11):
             chip.write_csr(addr, rng.getrandbits(16))
         chip.control(0x23)
@@ -1744,6 +1814,7 @@ def test_100k_dual_core_model_invariants():
             assert not a.own & b.own and not a.aux_own & b.aux_own
             assert 0 <= chip.events <= 15 and 0 <= chip.capture.count <= 512
             for c in chip.cores:
+                assert 0 <= c.age <= 4095
                 assert c.tim == tick and 0 <= c.pc < 512 and 0 <= c.ptr < 512
                 assert len(c.stack) <= 4 and len(c.xrx) <= 4 and len(c.rx) <= 4
                 assert 0 <= c.flags <= 15 and all(0 <= r <= 65535 for r in c.regs)

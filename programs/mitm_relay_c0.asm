@@ -8,18 +8,19 @@ MOVI R0, 64
 DL_SET_P R0
 CAP_CTL 1
 WAIT_PIN FALLING, 0, 63
+DELAY 28                    ; sync at +30, PIN_GET at +32 on the synchronized stream
 DL_SYNC
 BR TO, no_frame
 MOVI R0, 0
-MOVI R3, TARGET
 CRC_RST
-PIN_SET 1, 0                ; start + 6, same forwarding delay as every bit
+PIN_SET 1, 0                ; +34 from detection, +36 from the pad
+MOVI R3, TARGET
 
 CALL octet
 CMP R1, R3
 BR NZ, passthrough
 CALL octet
-TRIG 0                      ; last bit of payload[0] + 10
+TRIG 0                      ; last bit of payload[0] + 39 from detection
 JMP tail
 passthrough:
     CALL octet
@@ -29,7 +30,7 @@ tail:
     WAIT_DL
     NOP
     PIN_GET R0, 0
-    DELAY 1
+    NOP
     SHOUT_LSB R0, 1, 0, 1
     WAIT_DL
     PIN_SET 1, 2
@@ -58,7 +59,7 @@ relay:
     SHL R1, 1
     PIN_GET R0, 0
     OR R1, R0
-    CRC_FEED_BIT R0
     SHOUT_LSB R0, 1, 0, 1
+    CRC_FEED_BIT R1          ; R1[0] still holds the sample after R0 shifts
     DJNZ R2, relay
     RET

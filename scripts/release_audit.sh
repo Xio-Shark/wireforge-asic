@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1
-unset PYTHONOPTIMIZE PYTEST_ADDOPTS MAKEFLAGS GATES COCOTB_TEST_FILTER COCOTB_TESTCASE
+unset WF_GLS_TRACE COCOTB_RESULTS_FILE MODULE TESTCASE PYTHONOPTIMIZE PYTEST_ADDOPTS MAKEFLAGS GATES COCOTB_TEST_FILTER COCOTB_TESTCASE
 exec python3 -B - "$@" <<'PY'
 import gzip
 import hashlib
@@ -29,7 +29,13 @@ def require(condition, message):
         sys.exit(f"FAIL: {message}")
 
 
+checkout = Path(".git").exists()
+
+
 def candidates():
+    if not checkout:
+        # An exported public tree has no index or ignore machinery. Scan everything.
+        return {p for p in Path(".").rglob("*") if p.is_symlink() or not p.is_dir()}
     raw = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others",
                                    "--exclude-standard"])
     files = {Path(os.fsdecode(name)) for name in raw.split(b"\0") if name}
@@ -46,21 +52,26 @@ def inventory(paths):
 
 
 for directory in (".rail", "private", "artifacts"):
-    subprocess.run(["git", "check-ignore", "-q", f"{directory}/probe"], check=True)
+    if checkout:
+        subprocess.run(["git", "check-ignore", "-q", f"{directory}/probe"], check=True)
+    else:
+        require(not Path(directory).exists(), "private directory in export")
 
 files = candidates()
 docs = {Path(name) for name in ("README.md", "test/README.md", "programs/README.md",
                                  "tools/README.md", "docs/info.md", "docs/ISA.md",
                                  "docs/FORMAL.md", "docs/SIGNOFF.md", "docs/ARCHITECTURE.md",
-                                 "docs/VERIFICATION.md")}
+                                 "docs/VERIFICATION.md", "docs/FLEXIBILITY.md",
+                                 "docs/demo/index.html", "docs/demo/trace_data.js")}
 require(docs <= files, "missing public document")
 docs.update(p for p in files if p.parts[0] == "docs")
+runner_names = [p.name for p in files if p.parent == Path("scripts") and p.name.startswith("dev172_")]
 notes = ("AGENTS.md", "TASKS.md", "docs/DEV.md", "docs/PLAN.md", "docs/PROMPTS.md",
          "docs/RESEARCH.md")
 require(not files.intersection(map(Path, notes)), "internal notes in release")
 
 email = re.compile(rb"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-home = re.compile(rb"/(?:Users|home)/[^\s/]+")
+home = re.compile(rb"/(?:Users|home)/")
 secret = re.compile(
     rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|PuTTY-User-Key-File-\d+:"
     rb"|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-(?:proj-)?)[A-Za-z0-9_-]{16,}"
@@ -69,6 +80,11 @@ secret = re.compile(
     rb"|(?i:bearer\s+[\w.~-]{12,}|(?:api[_-]?key|(?:access[_-]?)?token|password|"
     rb"secret[_-]?(?:access[_-]?)?key)[\"']?[ \t]*[:=][ \t]*(?:[\"'][^\"'\r\n]{8,}[\"']|[\w./+=~-]{8,}(?=\s|$)))")
 members = 0
+# Optional private denylist, one personal name per line. Never log matches.
+names = [n.strip().lower().encode() for n in os.environ.pop("WF_PRIVATE_NAMES", "").splitlines()
+         if n.strip()]
+identity = re.compile(rb"(?im)^\s*(?:full name|real name|contact name|legal name|"
+                      rb"shipping address|team roster)\s*[:=]\s*\S")
 
 
 def scan(path, raw, depth=0):
@@ -85,7 +101,14 @@ def scan(path, raw, depth=0):
     if raw.startswith(b"\x1f\x8b"):
         members += 1
         scan(path, gzip.decompress(raw), depth + 1)
-        return
+        # Also scan any optional filename or comment in the gzip header.
+        offset = 10
+        if raw[3] & 4:
+            offset += 2 + int.from_bytes(raw[10:12], "little")
+        for flag in (8, 16):
+            if raw[3] & flag:
+                offset = raw.index(b"\0", offset) + 1
+        raw = raw[10:offset]
     if path == Path("formal/evidence.zip") and depth:
         raw = raw.replace(b"Claire Xenia Wolf <claire" + b"@yosyshq.com>", b"")
     if path == Path(".devcontainer/Dockerfile"):
@@ -93,6 +116,8 @@ def scan(path, raw, depth=0):
     if path == Path("formal/check.py"):
         # The frozen checker rejects these two literal path prefixes.
         raw = raw.replace(b'b"/home' + b'/"', b"").replace(b'b"/Users' + b'/"', b"")
+    require(not identity.search(raw) and not any(n in raw.lower() for n in names),
+            f"private identity in {path}")
     require(b"@" not in raw or not email.search(raw), f"email in {path}")
     require(not home.search(raw), f"personal path in {path}")
     require(not secret.search(raw), f"possible credential in {path}")
@@ -107,8 +132,19 @@ for path in sorted(files):
     scan(path, path.read_bytes())
     if path in docs:
         content = str(path) + "\n" + path.read_text(encoding="utf-8")
+        # The remote runner filenames are part of the published API.
+        for runner in runner_names:
+            content = content.replace(runner, "")
         require(not re.search(r"dev172|[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]",
                               content, re.I), f"internal hostname or CJK text in {path}")
+    if path in docs or path.suffix.lower() == ".md":
+        content = path.read_text(encoding="utf-8")
+        require(not re.search(r"hosted precheck pending|m4_final|d0a85120|27,982|1,418|"
+                              r"42/43|43/43|15/15|H04-cs-reset.{0,4}survives|AUX_SYNC_BYPASS|"
+                              r"0\.073426|\b1415\b|2,081,600|3\.359556", content, re.I),
+                f"stale release reference in {path}")
+require({Path("formal/evidence.zip"), Path("formal/ownership.vcd.gz")} <= files,
+        "missing compressed evidence")
 print(f"PASS privacy: {len(files)} candidate files, {members} compressed members", flush=True)
 
 markdown = MarkdownIt("commonmark").enable("table")
@@ -169,25 +205,79 @@ for prompt in ("explain how your project works", "explain how to use your projec
     require(prompt not in flat, "datasheet template text")
 sizes = [p.stat().st_size for p in images]
 require(all(n < 512_000 for n in sizes) and sum(sizes) < 1_000_000, "datasheet image budget")
-if os.environ.get("TT_SUPPORT_TOOLS"):
-    sys.path.insert(0, str(Path(os.environ["TT_SUPPORT_TOOLS"]).resolve(strict=True)))
-    import project_checks
-    errors = project_checks.check_info_md(".") + project_checks.check_info_yaml(".", "ihp-sg13cmos5l")
-    require(not errors, f"tt-support-tools: {errors}")
-    print("PASS upstream project_checks.check_info_md and check_info_yaml")
+tt = Path(os.environ.get("TT_SUPPORT_TOOLS", "tt")).resolve()
+require((tt / "project_checks.py").is_file(), "point TT_SUPPORT_TOOLS at tt-support-tools")
+sys.path.insert(0, str(tt))
+import project_checks
+errors = project_checks.check_info_md(".") + project_checks.check_info_yaml(".", "ihp-sg13cmos5l")
+require(not errors, f"tt-support-tools: {errors}")
+print("PASS upstream project_checks.check_info_md and check_info_yaml")
 
 figures = {Path("docs/images/wireforge_" + name + ".svg")
-           for name in ("arch", "floorplan", "mitm_timing")}
-require({p for p in docs if p.suffix.lower() == ".svg"} == figures, "expected three SVG figures")
+           for name in ("arch", "floorplan", "mitm_timing", "4act_demo")}
+require({p for p in docs if p.suffix.lower() == ".svg"} == figures, "expected four SVG figures")
 for path in figures:
     require(0 < path.stat().st_size < 100_000, f"figure size: {path}")
     root = ET.parse(path).getroot()
     require(root.tag == "{http://www.w3.org/2000/svg}svg" and root.get("viewBox"), f"SVG root: {path}")
+    ids = [node.get("id") for node in root.iter() if node.get("id")]
+    require(len(set(ids)) == len(ids), f"duplicate SVG id: {path}")
+    require(set(re.findall(r"url\(#([^)]+)\)", path.read_text())) <= set(ids), f"SVG target: {path}")
     for node in root.iter():
         require(node.tag.split("}")[-1] not in {"script", "foreignObject", "image"}, f"external SVG content: {path}")
-        require(all(v.startswith("#") for k, v in node.attrib.items() if k.endswith("href")),
+        require(all(v.startswith("#") and v[1:] in ids for k, v in node.attrib.items() if k.endswith("href")),
                 f"external SVG reference: {path}")
-print(f"PASS {len(links)} Markdown links/images, 3 SVGs, datasheet images {sum(sizes)} bytes")
+print(f"PASS {len(links)} Markdown links/images, {len(figures)} SVGs, datasheet images {sum(sizes)} bytes")
+
+class DemoHTML(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.ids = set()
+        self.sources = []
+        self.code = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag not in ("meta", "link", "input", "br"):
+            self.stack.append(tag)
+        if "id" in attrs:
+            require(attrs["id"] not in self.ids, "duplicate demo id")
+            self.ids.add(attrs["id"])
+        if tag == "script":
+            self.sources.append(attrs.get("src"))
+        for key in ("src", "href"):
+            if key in attrs:
+                require(attrs[key] in ("trace_data.js", "data:,"), "external demo resource")
+
+    def handle_endtag(self, tag):
+        require(self.stack and self.stack.pop() == tag, f"mismatched HTML tag {tag}")
+
+    def handle_data(self, data):
+        if self.stack and self.stack[-1] == "script":
+            self.code.append(data)
+
+
+demo = Path("docs/demo")
+html = (demo / "index.html").read_text()
+data = demo / "trace_data.js"
+size = sum(p.stat().st_size for p in files if demo in p.parents)
+require(size <= 350_000 and data.stat().st_size <= 300_000, "demo size")
+require({p for p in files if demo in p.parents} == {demo / "index.html", data}, "demo assets")
+require(not re.search(r"https?://|@import|(?:src|href)=[\"']?//|url\(\s*[\"']?//",
+                      html + data.read_text(), re.I), "network reference in demo")
+page = DemoHTML()
+page.feed(html)
+page.close()
+require(not page.stack and page.sources == ["trace_data.js", None] and page.code, "demo scripts")
+code = "".join(page.code)
+require(set(re.findall(r'\$\("([\w-]+)"\)', code)) <=
+        page.ids | set("list focus pair wire tx rx head gcd count binary pattern interval".split()),
+        "missing demo element")
+subprocess.run(["node", "--check", str(data)], check=True)
+subprocess.run(["node", "--check"], input=code, text=True, check=True)
+subprocess.run(["python3", "-B", "scripts/build_demo_data.py", "--check"], check=True)
+print(f"PASS offline demo: HTML + Node syntax, {size} bytes", flush=True)
 
 require(Path("LICENSE") in files and digest(Path("LICENSE").read_bytes()) ==
         "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4", "Apache-2.0 license")
@@ -206,12 +296,20 @@ require(viewer["needs"] == ["gds", "precheck", "gl_test"] and
         viewer["if"] == "vars.ENABLE_VIEWER == 'true'" and viewer["continue-on-error"] is True,
         "viewer must be optional and gated")
 receipt = json.loads(Path("formal/result.json").read_bytes())
-require(receipt["snapshot"] == "m4_final-ngxkviv8" and receipt["run"] == "m4-gMnyN5az",
+freeze = json.loads(Path("scripts/m5_v2.json").read_text())
+require([line.split()[0] for line in receipt["versions"][:2]] == [freeze["netlist"], freeze["gds"]],
+        "implementation hash mismatch")
+require(receipt["snapshot"] == freeze["snapshot"] == "m5_v2-wngI5hIV" and receipt["run"] == "m5_v2-zSiHUzhZ",
         "unexpected formal run")
 for line in receipt["versions"][:2]:
     for name in ("SIGNOFF", "VERIFICATION"):
         require(line.split()[0] in Path(f"docs/{name}.md").read_text(), f"output digest missing in {name}")
-print("PASS license, 24 pins, top, viewer and snapshot references", flush=True)
+rtl_hashes = dict((name, sha) for sha, name in re.findall(
+    r"^([0-9a-f]{64})  (src/\S+)$", Path("docs/FLEXIBILITY.md").read_text(), re.M))
+rtl_files = {str(p) for p in Path("src").glob("*.v")} | {"src/pdn_cfg.tcl"}
+require(len(rtl_files) == 8 and rtl_hashes == {n: digest(Path(n).read_bytes()) for n in rtl_files},
+        "RTL/PDN differs from documented input inventory")
+print("PASS license, 24 pins, top, viewer, snapshot references and 8/8 RTL + PDN hashes", flush=True)
 
 require(sys.argv[1:] in ([], ["--static"]), "usage: release_audit.sh [--static]")
 if sys.argv[1:]:
@@ -220,11 +318,15 @@ if sys.argv[1:]:
 
 expected = {"test." + name for name in (
     "host_and_memories dual_core_and_trace step_pause_fifos_and_resume arbitration_and_rearm "
-    "alu_pins_waits_and_faults timeouts_events_and_crc concurrent_traffic").split()}
+    "alu_pins_waits_and_faults timeouts_events_and_crc concurrent_traffic "
+    "unbounded_evt_csr_timeout selected_during_reset").split()}
 expected.update("test_protocols." + name for name in (
     "uart_8n1 spi_master_modes spi_slave_modes i2c_repeated_start_and_stretch "
     "autonomous_uart_spi_bridge usb_ls_tx_and_dual_core_loopback usb_ls_rx_skew_and_bad_crc "
-    "inline_crc8_capture_and_glitch").split())
+    "inline_crc8_capture_and_glitch spi_slave_abort inline_arbitration bridge_idle_boundary").split())
+post = {"test_post_freeze." + name for name in (
+    "onewire dht flagship lin ps2 can20a swd hdlc nec mdio manchester dmx512 i2s "
+    "pulse_width ws2812b jtag").split()}
 
 
 def check_xml(path, count, names=None):
@@ -251,21 +353,29 @@ with tempfile.TemporaryDirectory(prefix="wireforge-") as directory:
         copy.write_bytes(data)
         copy.chmod(path.stat().st_mode & 0o777)
     env = os.environ.copy()
-    env.update(SIM="icarus", PYTHONPATH=str(work))
+    env.update(SIM="verilator", PYTHONPATH=str(work))
 
     def run(*args):
         print("+", *args, flush=True)
         subprocess.run(args, cwd=work, env=env, check=True)
 
-    run("verilator", "--lint-only", "-Wall", "-Isrc", "-Wno-DECLFILENAME",
-        "src/project.v", *sorted(str(p) for p in Path("src").glob("wf_*.v")), "src/sram_bb.v")
+    run("verilator", "--lint-only", "-Wall", "-Isrc",
+        "src/project.v", *sorted(str(p) for p in Path("src").glob("wf_*.v")), "src/sram_bb.v",
+        "--top-module", top)
+    print("PASS Verilator -Wall: 0 warnings", flush=True)
+    run("python3", "tools/check_cdc.py")
     run("python3", "-B", "formal/check.py")
     env["PYTEST_ADDOPTS"] = "--junitxml=python-results.xml"
     run("pytest", "tools/", "-q")
-    check_xml(work / "python-results.xml", 324)
+    check_xml(work / "python-results.xml", 529)
     del env["PYTEST_ADDOPTS"]
-    run("make", "-C", "test")
-    check_xml(work / "test/results.xml", 15, expected)
+    for modules, names in (("", expected), ("test_post_freeze", post)):
+        env.pop("COCOTB_TEST_MODULES", None)
+        result = work / "test/results.xml"
+        result.unlink(missing_ok=True)
+        extra = ["COCOTB_TEST_MODULES=" + modules] if modules else []
+        run("make", "-C", "test", "SIM=verilator", "PROBES=0", *extra)
+        check_xml(result, len(names), names)
 require(candidates() == files and inventory(files) == before, "release files changed during audit")
-print("PASS release audit: lint, formal receipt, 324 Python tests, 15/15 RTL")
+print("PASS release audit: lint, CDC 16/16, formal receipt, 529 Python tests, 20/20 + 16/16 pins-only RTL")
 PY

@@ -14,6 +14,17 @@ SPI slave. It can load a halted core, change configuration, inspect status
 and move data. Protocol SPI on UIO has its own firmware-defined timing and
 can use any of the four modes.
 
+## Input timing on the frozen tile
+
+The [V2 snapshot](SIGNOFF.md) `m5_v2-wngI5hIV` uses 1,432 rising-edge DFFs
+and [ISA v0.3](ISA.md). All 16 inputs have unconditional 2-FF synchronizers.
+`ui_in[7:0]` enters `host.sync1_q` then `host.sync2_q`. The UIO bank goes
+through `uio_sync1_q` and `uio_sync2_q`. Each first-stage Q feeds only its
+matching second stage. A pad sampled at k reaches the second stage at k+1
+and is consumed at k+2. The host uses two consecutive synchronized
+deselected samples to qualify a fresh frame. SYS_CFG bits 3:0 always read zero.
+Independent chains impose no cross-bit coherence guarantee.
+
 ## From an instruction to a pin
 
 The synchronous output of each 512 × 16 IMEM doubles as the execute-stage
@@ -47,7 +58,7 @@ the core is active.
 
 ## Two experiments with the same datapath
 
-![Bridge transaction and three captured open-drain pulses aligned to clock 1415](images/wireforge_mitm_timing.svg)
+![Bridge transaction and three captured open-drain pulses aligned to clock 1445](images/wireforge_mitm_timing.svg)
 
 **Bridge.** With both cores running, [core 0](../programs/bridge_uart_spi_c0.asm)
 packs two 1 Mbaud UART bytes into one word. [Core 1](../programs/bridge_uart_spi_c1.asm)
@@ -64,14 +75,18 @@ causes EVT0 after the first payload byte. The [tap](../programs/mitm_glitch_c1.a
 consumes the event on the next clock and pulls UIO2 low for one clock.
 UIO1 and UIO2 share a pulled-up node. Both drivers use open drain.
 
-The first input transition is at active clock 96. The relay drives six
-clocks later and the resolved level enters capture at 103. The sampling
-point is `103 + 20 × 64 + 32 = 1415`. With `OFFSET=280` the low level
-changes the sampled bit from 1 to 0. The receiver sees `EF` in place of
-`FF` while the original CRC byte remains `50`. Offsets 279 and 281 also
-produce two trace edges, but the receiver sees the original byte. The
-[measurements](VERIFICATION.md#one-clock-on-the-wire) use ideal digital
-feedback. A board must resolve the pulse within the receiver's aperture.
+The single-frame test starts at active clock 96. Center sampling and
+retiming move the downstream start to 133. With `OFFSET=279` the receiver
+samples cell 20 at `133 + 20 × 64 + 32 = 1445`. It sees `EF` in place of
+`FF` while the original CRC remains `50`. Offsets 278 and 280 preserve
+the byte. The [measurements](VERIFICATION.md#one-clock-on-the-wire) use
+ideal digital feedback. Actual pulse recovery depends on the receiver.
+
+The [four-act explorer](demo/index.html) uses a different pair of images.
+After a non-target frame the second input starts at 2464. Its downstream
+sample is at `2464 + 37 + 20 × 64 + 32 = 3813`. Both frames fit in one
+70-record capture. The [catalog](FLEXIBILITY.md) gives all 27 entries,
+34 firmware images and the limits of the post-freeze challenges.
 
 ## Why the queue belongs on capture
 

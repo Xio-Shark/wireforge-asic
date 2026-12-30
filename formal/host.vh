@@ -1,5 +1,5 @@
   // Reconstruct the commit edge from synchronized pins and byte counters.
-  wire f_commit = !sync2_q[2] && sync2_q[0] && !sclk_prev && bits == 7 && commanded;
+  wire f_commit = frame_ready && !sync2_q[2] && sync2_q[0] && !sclk_prev && bits == 7 && commanded;
   wire f_control = f_commit && cmd == 3 && pos == 0;
   wire f_clear = f_control && shift[5];
   wire [1:0] f_reset = f_control ? shift[2:1] : 0;
@@ -22,8 +22,8 @@
   wire [7:0] f_byte = {shift, sync2_q[1]};
   wire [8:0] f_addr = pos == 1 ? {header[0], f_byte} : address[8:0];
   wire f_serial = commanded && cmd == 8'h21 && pos >= 2;
-  wire f_fall = !sync2_q[2] && !sync2_q[0] && sclk_prev;
-  wire f_rise = !sync2_q[2] && sync2_q[0] && !sclk_prev;
+  wire f_fall = frame_ready && !sync2_q[2] && !sync2_q[0] && sclk_prev;
+  wire f_rise = frame_ready && !sync2_q[2] && sync2_q[0] && !sclk_prev;
   reg f_past = 0, f_live = 0;
   // Count intervening clocks, saturating at 5 and 143. Check a superset
   // of Mode 0 traffic. No restrictions on MOSI, CS or the initial state.
@@ -56,6 +56,21 @@
     assert (clear_faults == f_clear && core_reset == f_reset && ctrl_we == f_control);
     assert (im_access == (f_target & ~run) && load_fault == f_load);
     assert (miso == miso_q);
+    if (byte_in == 8'h02) assert (csr_out[7:0] == 0);
+    if (f_commit && cmd == 5 && pos == 0 && byte_in == 2)
+      assert (csr_out[3:0] == 0);
+    if (f_past) begin
+      assert (idle_q == $past(rst_n && deselect));
+      assert (frame_ready == $past(rst_n && (deselect ? idle_q : frame_ready)));
+      if ($past(f_past) && $past(rst_n) && $past(deselect)) begin
+        assert (frame_ready == $past(rst_n && deselect, 2));
+        if (!$past(deselect, 2)) assert (!rising && !falling && !body);
+      end
+      if ($past(rst_n && !deselect && !frame_ready))
+        assert (!frame_ready && !body && !rising && !falling);
+      if ($past(rst_n && f_commit && cmd == 5 && pos == 0 && byte_in == 2))
+        assert (reply[19:16] == 0);
+    end
     if (f_past) begin
       if (!$past(rst_n)) assert (!irq_sw_sticky && !dm_return && !read_q);
       else begin
@@ -120,6 +135,7 @@
     end
 `ifdef HOST_COVER
     if (f_live && rst_n) begin
+      cover (f_commit && cmd == 5 && pos == 0 && byte_in == 2 && !csr_out[3:0]); // cfg_zero
       cover (f_clear && f_sw_set && !irq_sw_sticky); // irq_clear
       cover (f_clear && f_sw_set && |(irq & f_reset)); // irq_peer
       cover (f_clear && |irq && !f_sw_set);           // irq_reset

@@ -4,8 +4,9 @@ PIN_SET 1, 1
 idle:
     WAIT_PIN HIGH, 0
     BR TO, idle
+listen:
     WAIT_PIN LOW, 0
-    BR TO, idle
+    BR TO, listen            ; stay armed even if start arrives during refill
     CALL receive
     BR Z, framing
     MOV R3, R0

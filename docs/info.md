@@ -13,6 +13,10 @@ unit and a 512 x 32 data SRAM. Capture logs up to 512 masked input transitions
 with a saturating 16-bit count of intervening clocks. Host words take priority
 over capture writes. Four queue entries hold pending records.
 
+The frozen V2 implementation `m5_v2-wngI5hIV` contains 1,432 rising-edge
+DFFs and implements [ISA v0.3](ISA.md). See the [27-entry catalog of 34
+firmware images](FLEXIBILITY.md) and [interactive four-act trace](demo/index.html).
+
 ### Pin assignments
 
 The 24 project pins below exclude the common clock, enable and reset.
@@ -89,13 +93,13 @@ core 0 with `host.set_ownership(1, 0)`, load the assembled words, call
   low for at least three chip clocks each and CS_N high for at least six
   between frames. The 8 MHz limit assumes ideal digital simulation. MISO
   updates after a synchronized falling edge. Slow-corner arrival is
-  3.359556 ns from the launching chip clock. Measure setup and hold at the
+  3.615969 ns from the launching chip clock. Measure setup and hold at the
   controller before raising the rate.
-- **Inputs** on UIO are sampled directly. Meet setup and hold at the chip,
-  including skew and jitter. With zero minimum input delay, the worst
-  fast-corner UIO hold slack is -0.073426 ns. Use the two-flop synchronizers
-  on AUX_IN[3:0] for asynchronous levels. Keep SYS_CFG bits 3:0 clear.
-  Bypassing a synchronizer requires a timed source. Short pulses may be missed.
+- **Inputs** use unconditional 2-FF synchronizers on all 16 UI and UIO
+  pins. Logic consumes a pad sample from edge k at k+2. SYS_CFG bits 3:0
+  are reserved. Independent chains cannot guarantee coherent sampling of
+  a changing bus. Short pulses can be missed. The zero-minimum-delay
+  experiment gives negative first-stage hold slack. See [CDC timing](SIGNOFF.md).
 - **I²C** uses open-drain UIO0 and UIO1. Start with a 4.7 kΩ pull-up on
   each line to the appropriate I/O rail. Check rise time under bus load.
 - **USB low speed** is a packet demonstration. Use a suitable low-speed

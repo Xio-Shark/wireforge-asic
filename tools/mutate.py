@@ -24,17 +24,22 @@ ALU = "alu_pins_waits_and_faults"
 CRC = "timeouts_events_and_crc"
 TRAFFIC = "concurrent_traffic"
 I2C = "i2c_repeated_start_and_stretch"
-MITM = "inline_crc8_capture_and_glitch"
+MITM = "inline_arbitration"
+RESET = "selected_during_reset"
+AGE = "unbounded_evt_csr_timeout"
 SUITE = {
-    "test": (HOST, DUAL, FIFO, ARB, ALU, CRC, TRAFFIC),
+    "test": (RESET, HOST, DUAL, FIFO, ARB, ALU, AGE, CRC, TRAFFIC),
     "test_protocols": (
         "uart_8n1",
         "spi_master_modes",
         "spi_slave_modes",
+        "spi_slave_abort",
         I2C,
         "autonomous_uart_spi_bridge",
+        "bridge_idle_boundary",
         "usb_ls_tx_and_dual_core_loopback",
         "usb_ls_rx_skew_and_bad_crc",
+        "inline_crc8_capture_and_glitch",
         MITM,
     ),
 }
@@ -83,18 +88,22 @@ MUTANTS = (
     fault("C11-fault-clear-wins", "wf_core", ALU,
           ("faults <= (faults & ~fault_clear) | raised;",
            "faults <= (faults & ~fault_clear) | (clear_all ? 4'b0 : raised);")),
+    fault("C12-age-wrap", "wf_core", AGE, ("(&age ? age : age + 1'b1)", "age + 1'b1")),
     fault("H01-live-load", "wf_host_spi", HOST,
           ("im_attempt & ~run", "im_attempt & (~run | {2{im_write}})")),
     fault("H02-raw-mask-read", "wf_host_spi", DUAL,
           ("csr_out = {c1_own, c0_own}", "csr_out = {raw_c1_own, c0_own}")),
     fault("H03-irq-polarity", "wf_host_spi", HOST, ("irq_n = ~|", "irq_n = |")),
-    fault("H04-cs-reset", "wf_host_spi", HOST, ("sync2_q <= 8'h04", "sync2_q <= 8'h00")),
+    fault("H04-cs-reset", "wf_host_spi", RESET, ("sync2_q <= 8'h04", "sync2_q <= 8'h00")),
     fault("H05-drop-burst-read", "wf_host_spi", HOST,
           ("(word_end || (cmd == RD_DM && pos == 1))",
            "((word_end && cmd == WR_DM) || (cmd == RD_DM && pos == 1))")),
     fault("H06-irq-clear-wins", "wf_host_spi", ALU,
           ("(irq_sw_sticky && !clear_faults) || |(irq & ~core_reset)",
            "(irq_sw_sticky || |(irq & ~core_reset)) && !clear_faults")),
+    fault("H07-aux-bypass", "wf_host_spi", DUAL,
+          ("aux_in_eff = sync2_q[7:4]", "aux_in_eff = ui_in[7:4]")),
+    fault("H08-short-cs-rearm", "wf_host_spi", RESET, ("frame_ready <= idle_q", "frame_ready <= 1'b1")),
     fault("F01-full-overwrite", "wf_fifo", FIFO, ("if (put) begin", "if (push) begin")),
     fault("F02-push-count", "wf_fifo", FIFO, ("put ? count + 1'b1", "put ? count + 3'd2")),
     fault("F03-pop-head", "wf_fifo", FIFO, ("head + 1'b1", "head + 2'd2")),
@@ -148,6 +157,7 @@ MUTANTS = (
                 event_set[0] | event_set[1] | {trigger, 3'b0}""",
            "(events | event_set[0] | event_set[1] | {trigger, 3'b0}) & ~(event_clear[0] | event_clear[1])")),
     fault("P04-stale-drive", "project", MITM, ("(enables[1] & c1_own)", "enables[1]")),
+    fault("P05-uio-bypass", "project", DUAL, ("{aux_in_eff, uio_sync2_q}", "{aux_in_eff, uio_in}")),
 )
 # fmt: on
 
@@ -202,6 +212,7 @@ def simulate(work, sim, pins_only, evidence, target=None):
         "test",
         f"SIM={sim}",
         "GATES=no",
+        f"PROBES={int(not pins_only)}",
         "WAVES=0",
         "BUILD_ARGS=-j2",
         "COCOTB_RESULTS_FILE=results.xml",
@@ -211,11 +222,9 @@ def simulate(work, sim, pins_only, evidence, target=None):
     if target:
         mod, name = target.split(".")
         cmd += [f"COCOTB_TEST_MODULES={mod}", f"COCOTB_TEST_FILTER=[.]{name}$$"]
-    # Set the initial value via the environment so Makefile's += still adds
-    # the RTL, timing and simulator flags. EXTRA_ARGS would also reach vvp.
-    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1",
-               COMPILE_ARGS="-DGL_TEST" if pins_only else "")
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
     for key in (
+        "COMPILE_ARGS",
         "COCOTB_TEST_FILTER",
         "COCOTB_TESTCASE",
         "TESTCASE",
@@ -305,7 +314,7 @@ def main():
                         help="compile RTL with GL_TEST to exclude all internal probes")
     parser.add_argument("--evidence", type=Path, help="new directory for per-run logs and XML")
     parser.add_argument(
-        "--full", action="store_true", help="run all 15 tests even on a targeted hit"
+        "--full", action="store_true", help="run the entire suite even on a targeted hit"
     )
     parser.add_argument("--only", nargs="+", help="restrict to IDs, e.g. D04 P03")
     args = parser.parse_args()

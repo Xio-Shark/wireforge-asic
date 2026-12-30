@@ -1,6 +1,6 @@
-# WireForge ISA v0.2 toolchain
+# WireForge ISA v0.3 toolchain
 
-[The P7A contract](../docs/ISA.md) defines the wire formats, instruction
+[The V2 contract](../docs/ISA.md) defines the wire formats, instruction
 semantics and timing. Track B provides the assembler (`asm.py`), cycle model
 (`golden.py`), MicroPython driver (`host_rp2350.py`) and [regressions](test_toolchain.py).
 
@@ -95,9 +95,14 @@ preserves the ownership CSRs. Read the current `chip.cores[i]` after reset.
 
 #### Edge ordering for RTL integration
 
-- The two synchronizer registers reset to `0x04`. Logic consumes pre-edge
-  `sync2`. A change sampled into `sync1` at edge k reaches `sync2` at k+1
-  and is consumed at k+2. UIO and bypassed AUX bits use current inputs.
+- All 16 external inputs are always 2-FF synchronized. Host SPI, RUN_EN
+  and AUX share `sync1` and `sync2` (reset `0x04`). UIO uses `uio_sync1`
+  and `uio_sync2` (reset zero). A pad change sampled at edge k reaches
+  stage two at k+1 and is consumed at k+2, including for capture.
+- `SYS_CFG` resets to `0x1C00`. Only bits 12..8 are writable. The reserved
+  low nibble ignores writes and reads zero. Stall age saturates at 4095.
+  When a write clears `ALLOW_UNBOUNDED_EVT`, a saturated `WAIT_EVT`
+  times out on the next active clock unless the event matches.
 - SPI takes the status snapshot at the last command bit. The model treats
   `DEBUG_STEP` as a registered pulse for the following edge. Core reset wins
   over a simultaneous run request. Re-enabling a completed core fetches
@@ -134,9 +139,12 @@ python3 tools/fuzz.py --cycles 100000
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest tools/ -q
 ```
 
-The first command runs the original chip tests and the eight
+The first command runs nine chip tests and eleven
 [firmware tests](../test/test_protocols.py). Add `SIM=verilator` for Verilator
-RTL simulation or `COCOTB_TEST_MODULES=test_protocols` for just the firmware.
+RTL simulation, `PROBES=0` for pins only, or `COCOTB_TEST_MODULES=test_protocols`
+for just the firmware. `python3 tools/check_cdc.py` runs Yosys synthesis
+and checks both stages of every chain in the flattened netlist. Supply
+`yosys` or `yowasp-yosys` on PATH, or set `YOSYS` to the executable path.
 For functional gate simulation, put the matching routed netlist at
 `test/gate_level_netlist.v`, set `PDK_ROOT` and run
 `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 make -C test GATES=yes` from a full checkout.
@@ -145,15 +153,18 @@ simulation workspace. An explicit `COCOTB_TEST_MODULES=test` runs only the
 original chip tests. Gate-level waveform dumping is off by default. Define
 the Verilog macro `WAVES` explicitly for a diagnostic gate trace.
 
-The firmware suite assembles all [11 images](../programs/README.md), loads
+The core firmware suite assembles the [11 original images](../programs/README.md), loads
 them over SPI and uses only TT pins. HOST_RUN_EN aligns cycle zero after the
 two synchronizer stages. Independent peers check UART at both rates, SPI
-modes 0–3 at 1/2/4 MHz, I²C repeated START, stretching and NACKs, and USB
-low-speed symbols, stuffing, CRCs, ±1.5% rate error and dual-core loopback.
+modes 0–3 at 1/2/4 MHz, slave abort and 100 kHz operation, I²C repeated
+START, stretching and NACKs, and USB low-speed symbols, stuffing, CRCs,
+±1.5% rate error and dual-core loopback.
 Ordinary SPI frames carry one byte per selection. Demo A keeps CS low across
 both bytes and uses no host transactions during the UART round trips.
+The idle sweep sends both a read and a write at each of 4095–4106 clocks.
 Demo B reads every captured word via RD_DMEM and checks both edges of the
 single-clock pulse at the sampling point and one clock to either side.
+Upstream periods are 63.36, 64, 64.125 and 64.64 chip clocks per bit.
 These tests assume ideal digital feedback. Pad delays and board pull-ups
 require separate timing measurements.
 
@@ -164,6 +175,7 @@ programs and initializes code, shared data and CSRs via Mode 0 SPI.
 `active_clocks` also includes host traffic during execution. Every rising
 edge, including reset and loading, contributes to `compared` and checks
 `(uo_out, uio_out, uio_oe)` against `GoldenModel.step`.
+Each pair checks the reserved SYS_CFG bits by SPI readback after initialization.
 Twice per pair the host decodes RD_STATUS and five RD_CSR responses
 (both PCs, both fault PCs and CAP_CNT) against the model snapshot at the
 synchronized command or address byte boundary.
@@ -180,13 +192,32 @@ the original clock budget and seed when replaying one zero-based case.
 python3 tools/fuzz.py --cycles 100000 --seed 0x5746 --case 17
 ```
 
+### Frozen V2 evidence and explorer
+
+The [CDC checker](check_cdc.py) verifies 16/16 exclusive two-flop chains.
+The 529 Python tests include the [post-freeze peers](test_post_freeze.py).
+See the [test guide](../test/README.md) for 20 core and 16 additional
+pins-only RTL cases. The [27-entry catalog](../docs/FLEXIBILITY.md)
+covers the original 11 images and the 23 [post-freeze programs](../programs/post_freeze/).
+
+- [build_demo_data.py](../scripts/build_demo_data.py) packs the frozen JSON
+  into the [offline viewer](../docs/demo/index.html). From the root,
+  `python3 -B scripts/build_demo_data.py --check` verifies the public data.
+  To rebuild, supply the original `artifacts/v2-p3/flagship_4act_trace.json`
+  and omit `--check`.
+- [dev172_sdf_gls.sh](../scripts/dev172_sdf_gls.sh) runs 13 timing workloads
+  per corner. [dev172_post_freeze_gls.sh](../scripts/dev172_post_freeze_gls.sh)
+  runs the functional gate challenges. Both depend on the archived PDK
+  and gate netlist on the configured build host.
+
 ### RP2350 host
 
 Copy `host_rp2350.py` to MicroPython. Supply an MSB-first Mode 0 SPI
 object and an active-low CS output pin. Start with `baudrate=wf.START_SCLK_HZ`
 (1 MHz). The ideal digital limit is `SCLK ≤ clk/6` (8 MHz at nominal 48 MHz).
 Allow at least three chip clocks per half-period and six deselected clocks
-between frames. MISO is a rising-edge registered output updated on detection
+between frames. Two consecutive high CS samples arm the parser. The reset
+values supply both samples for the first frame. MISO is a rising-edge registered output updated on detection
 of synchronized SCLK falls. Verify MISO setup/hold and CS timing on the board
 before increasing the rate. The driver uses the supplied SPI configuration.
 

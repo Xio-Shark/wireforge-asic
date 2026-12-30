@@ -43,7 +43,8 @@ module tb ();
 
 `ifndef GL_TEST
   // Read-only probes. Stimulus, including every SRAM write, uses the TT pins.
-  wire [144:0] shared_state = {
+  wire [160:0] shared_state = {
+    user_project.uio_sync1_q, user_project.uio_sync2_q,
     user_project.capture.drain_addr, user_project.capture.cap_prev,
     user_project.host.sync1_q, user_project.host.sync2_q, user_project.prev_pins,
     user_project.host.status, user_project.crc_state, user_project.cap_count,

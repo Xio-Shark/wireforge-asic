@@ -88,12 +88,22 @@
             assert (ex_valid && held && ir == $past(ir) && ex_pc == $past(ex_pc));
           end
         end
+        // An unbounded event wait may saturate for arbitrarily many
+        // enabled clocks. Clearing the CSR makes the next active miss expire.
+        if ($past(f_ex && f_we && !f_to && !f_hit && unbounded_evt)) begin
+          assert (held && ex_valid && ir == $past(ir));
+          assert (age == ($past(&age) ? 12'hfff : $past(age) + 12'd1));
+        end
+        if ($past(f_ex && f_we && !f_to && !f_hit && !unbounded_evt && &age))
+          assert (!age && !held && flags[3] && ex_valid && ex_pc == $past(pc_q));
         if (!$past(active)) begin
           assert (age == $past(age));
           if ($past(ex_valid)) assert (held && ex_valid && ir == $past(ir));
         end
       end
     end
+    if (f_ex && f_we && !f_to && !f_hit && &age)
+      assert (stall == unbounded_evt && expired == !unbounded_evt);
     if (f_live) begin
       assert (sp <= 4);
       assert (held || !age);

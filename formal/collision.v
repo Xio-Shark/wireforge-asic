@@ -16,7 +16,8 @@ module collision(input wire clk);
   wire cs_n = !slot || slot == 33 || slot == 50 || slot == 75 || slot == 100 ||
               slot == 125 || slot > 181;
   wire [7:0] ui_in = {5'b0, cs_n, slot > 149 ? 1'b0 : stream[149-slot], !cs_n && phase >= 3};
-  wire toggle = slot > 74 || (slot == 74 && phase == 5);
+  // Advance the pin waveform by the two new synchronizer clocks.
+  wire toggle = slot > 74 || (slot == 74 && phase >= 3);
   wire [7:0] uio_in = {6'b0, toggle, toggle && phase[0]};
   wire [7:0] uo_out;
   wire [9:0] samples, retired;

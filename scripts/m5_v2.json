@@ -1,0 +1,16 @@
+{
+  "snapshot": "m5_v2-wngI5hIV",
+  "inputs": "54f084f48f89621da45284da47b25b1fe68aa47cdc6ce7f56b7e19e7dacd75cb",
+  "outputs": "0b40fdf471e78c1e714c7d235f6051f31c58874bdffa84785bba69d9322bf78a",
+  "audit": "acbae88a9e443f41a11162483e4c6949a6cb3c4bce37ff81838faa2cb90de084",
+  "netlist": "355760909853ec1925964f623b26f5ccb91e42fa69c430ca0c549a14b71bf1ff",
+  "gds": "968b18e75dfc9098e2cba2a609fb464e268798e8814234676f9717a19d5c34f2",
+  "lef": "41210fbc1e1c09b6dcab1caa39e57146a16efb3aee253cbfe91cc1bf192aa1d7",
+  "sdf": {
+    "nom_fast_1p32V_m40C": "56dadec34295a2b3437e61a0f14a53a53a1269f8a86a682aa539b86808cca698",
+    "nom_slow_1p08V_125C": "be8ce79cd01f3ba72633f45eaedeb6a6115d747b7052feb1ff74f6ca900455bb",
+    "nom_typ_1p20V_25C": "74bfb497c62142b479c835b65e34065d907a34fcfeb857ec1a75b2f263c1c98d"
+  },
+  "stdcells": 96844,
+  "masters": 49
+}

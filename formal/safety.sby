@@ -18,7 +18,7 @@ bmc: depth 8
 prove: mode prove
 prove: depth 4
 cover: mode cover
-cover: depth 4
+cover: depth 9
 negative: mode bmc
 negative: depth 4
 bus: mode cover

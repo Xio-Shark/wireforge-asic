@@ -50,7 +50,7 @@ module wf_core (
   reg [8:0] stack [0:3];
   reg [2:0] sp;
   (* keep *) reg [3:0] flags;
-  wire _unused_negative = flags[0];  // ISA v0.2 has no branch on N.
+  wire _unused_negative = flags[0];  // ISA v0.3 has no branch on N.
   reg [23:0] tim, dt;
   reg [15:0] dp;
   reg [11:0] age;
@@ -262,7 +262,7 @@ module wf_core (
       age <= 0;
     end else if (active) begin
       tim <= tim + 1'b1;
-      age <= ex_valid && stall ? age + 1'b1 : 0;
+      age <= ex_valid && stall ? (&age ? age : age + 1'b1) : 12'd0;
       if (execute && op == 4'he) begin
         if (rs == 0)
           dp <= a;

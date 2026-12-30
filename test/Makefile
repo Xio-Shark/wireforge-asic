@@ -29,7 +29,11 @@ endif
 ifeq ($(SIM),verilator)
 COMPILE_ARGS += --timing
 endif
-SIM_BUILD				= sim_build/rtl
+PROBES ?= 1
+ifeq ($(PROBES),0)
+COMPILE_ARGS += -DGL_TEST
+endif
+SIM_BUILD = sim_build/rtl-$(SIM)-probes$(PROBES)
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 
 else

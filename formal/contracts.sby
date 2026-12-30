@@ -7,6 +7,7 @@ fifo16_cover witness
 cap_cover witness
 train_cover witness
 host_cover witness
+age_cover witness
 
 [options]
 bmc: mode bmc
@@ -21,6 +22,7 @@ fifo16_cover: depth 8
 cap_cover: depth 12
 train_cover: depth 524
 host_cover: depth 350
+age_cover: depth 4106
 
 [engines]
 smtbmc bitwuzla
@@ -56,9 +58,25 @@ train_cover: read_verilog -formal -DCAP_TRAIN checked.v
 train_cover: prep -top wf_dmem_cap
 host_cover: read_verilog -formal -DHOST_COVER checked.v host_stream.v
 host_cover: prep -top host_stream -flatten
+age_cover: read_verilog wf_core.v wf_fifo.v
+age_cover: hierarchy -check -top wf_core
+age_cover: proc
+age_cover: cd wf_core
+age_cover: rename -output age seen_age
+age_cover: rename -output flags seen_flags
+age_cover: rename -output held seen_held
+age_cover: cd ..
+age_cover: read_verilog -formal age.v
+age_cover: prep -top age_witness -flatten
+age_cover: opt -full
+age_cover: opt_dff -sat
+age_cover: opt -full
 check -assert
 
 [files]
+age.v
+../src/wf_core.v
+../src/wf_fifo.v
 link.v
 host_stream.v
 checked.v

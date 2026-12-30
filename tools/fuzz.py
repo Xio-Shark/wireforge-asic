@@ -23,7 +23,7 @@ TOP = "tt_um_xioshark_wireforge"
 CASES = 100
 BRANCHES = (*asm.COND.names, "DJNZ")
 
-# Drive both phases. wf_dmem_cap prepares SRAM arbitration on the falling edge.
+# Drive both phases. All state, including the input synchronizers, uses posedge clk.
 DRIVER = """
 #include "Vwireforge.h"
 
@@ -320,6 +320,8 @@ class Lockstep:
                         snapshot = self.chip.status_bytes()
                     elif cmd == 5 and pos == 1:
                         snapshot = self.chip.read_csr(byte).to_bytes(2, "big")
+                        if byte == 2 and snapshot != b"\x1c\x00":
+                            raise AssertionError("reserved SYS_CFG bits survived write")
                 self.tick(low | 1)
             reply.append(received)
         for _ in range(6):
@@ -346,12 +348,12 @@ class Lockstep:
     def run(self, cycles):
         rng = self.rng
         for _ in range(4):
-            self.tick(rst_n=False)
+            self.tick(host=self.edge & 3, rst_n=False)
         mask = 1 << rng.randrange(12)
         config = [
             0xF00F,
             0x3807,
-            0x1C00 | rng.getrandbits(4),
+            0x1C00 | rng.getrandbits(4),  # Reserved bits must read back as zero.
             *[rng.getrandbits(16) for _ in range(4)],
             rng.randrange(32) | rng.randrange(2) << 8,
             mask,
@@ -360,6 +362,7 @@ class Lockstep:
         ]
         for addr, value in enumerate(config):
             self.spi([4, addr, value >> 8, value & 255])
+        self.spi([5, 2, 0, 0])
         self.spi([0x20, 1, 254, *rng.randbytes(8)])
         for i in (0, 1):
             words = program(rng, i)
@@ -422,7 +425,7 @@ def main():
         elapsed = perf_counter() - start
     if cov.random_clocks != sum((args.cycles + case) // CASES for case in cases):
         raise AssertionError("incomplete random clock budget")
-    if cov.checks != {"status": 2 * len(cases), "csr": 10 * len(cases)}:
+    if cov.checks != {"status": 2 * len(cases), "csr": 11 * len(cases)}:
         raise AssertionError("incomplete SPI snapshots")
     cov.report(args.case is None)
     print(

@@ -1,8 +1,8 @@
-; UIO[3:0] = CS_N, MISO, MOSI, SCLK. Preload TX before selecting.
-; SAMPLE is RISING for modes 0/3 and FALLING for 1/2.
+; UIO[3:0] = CS_N, MISO, MOSI, SCLK. One TX byte per selection.
+; Alternate levels so a transition during a CS check is still recognized.
 .equ MODE, 0
-.equ SAMPLE, 2 | ((MODE >> 1) ^ (MODE & 1))
-.equ CHANGE, SAMPLE ^ 1
+.equ CHANGE, (MODE >> 1) ^ (MODE & 1)
+.equ SAMPLE, CHANGE ^ 1
 idle:
     BR TX_VALID, ready
     JMP idle
@@ -11,52 +11,55 @@ ready:
     JMP idle
 prepare:
     TX_POP R0
-    BSWAP R0, 1
-    SHL R0, 2
     MOVI R1, 0
     MOVI R2, 8
     MOVI R3, MODE
-    BITT R3, 0
-    BR NZ, phase1
-    PIN_MASK_OUT R0, 4
+    SHL R3, 1                ; PIN_GET on CS only overwrites bit 0
+    BITT R3, 1
+    BR NZ, select1
 select0:
-    PIN_GET R3, 3
-    BR NZ, select0
-    MOVI R3, 4
-    PIN_MASK_OE R3, 4
-bit0:
-    PIN_MASK_OUT R0, 4
-    WAIT_PIN SAMPLE, 0, 0
-    BR TO, abort
-    SHL R1, 1
-    PIN_GET R1, 1
-    SHR R0, 1
-    WAIT_PIN CHANGE, 0, 0
-    BR TO, abort
-    DJNZ R2, bit0
-    JMP finish
-phase1:
-    PIN_GET R3, 3
-    BR NZ, phase1
-    PIN_SET 2, 0
-bit1:
-    WAIT_PIN CHANGE, 0, 0
-    BR TO, abort
-    PIN_MASK_OUT R0, 4
-    SHR R0, 1
-    SHL R1, 1
-    WAIT_PIN SAMPLE, 0, 0
-    BR TO, abort
-    PIN_GET R1, 1
-    DJNZ R2, bit1
+    WAIT_PIN LOW, 3
+    BR TO, select0
+    SHOUT_MSB R0, 2
+    JMP wait_sample
+select1:
+    WAIT_PIN LOW, 3
+    BR TO, select1
+wait_change:
+    WAIT_PIN CHANGE, 0, 2
+    BR TO, check_change
+    SHOUT_MSB R0, 2          ; two sync clocks + two instructions, two clocks setup at 4 MHz
+wait_sample:
+    WAIT_PIN SAMPLE, 0, 2
+    BR TO, check_sample
+    SHIN_MSB R1, 1
+    DJNZ R2, wait_change
+    BITT R3, 1
+    BR NZ, finish
+trailing:
+    WAIT_PIN CHANGE, 0, 2
+    BR TO, check_trailing
 finish:
-    RX_PUSH R1
     PIN_SET 2, 2
+    RX_PUSH R1
 deselect:
     PIN_GET R3, 3
     BR Z, deselect
     JMP idle
+
+; A stopped clock is legal while selected. Never shift on a timeout.
+check_change:
+    PIN_GET R3, 3
+    BR Z, wait_change
+    JMP abort
+check_sample:
+    PIN_GET R3, 3
+    BR Z, wait_sample
+    JMP abort
+check_trailing:
+    PIN_GET R3, 3
+    BR Z, trailing
 abort:
     PIN_SET 2, 2
     IRQ
-    HALT
+    JMP idle

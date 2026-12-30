@@ -1,131 +1,116 @@
 # WireForge
 
-**A dual-core protocol emulator for the Jane Street ASIC competition**  
-Xio-Shark · Tiny Tapeout 8 × 4 · IHP SG13CMOS5L · 48 MHz · 4 KiB single-port SRAM
+**One frozen 8×4 ASIC listens to an unknown wire, hot-loads two programs without reset,
+then relays frames, checks CRC-8 and changes one bit with a single-clock pulse.**
+On-chip SRAM records exactly what changed. All four acts ran on the same routed
+netlist as **16 post-freeze protocol challenges**. The complete catalog has
+**34 firmware images across 27 entries**.
 
-Load two programs. Send `92 A5` over UART. WireForge clocks a 16-bit SPI
-transaction and returns `96 00` over UART without host intervention.
-Load a different pair and the chip becomes an inline relay that can change
-one sampled bit while recording both sides of the wire.
+[Interactive 4-Act Waveform Explorer](docs/demo/index.html) ·
+[Post-Freeze Flexibility Report (16 Unknown Protocols)](docs/FLEXIBILITY.md)
 
-In the routed simulation, a **one-clock pulse at cycle 1415** changed
-`D335FF50` to `D335EF50`. Moving the pulse one clock in either direction
-left the frame intact. The trace captured the pulse in all three cases.
+![Four acts on the frozen gate netlist. A one-clock low changes FF to EF only at sample 3813.](docs/images/wireforge_4act_demo.svg)
 
-![Bridge exchange and three single-clock pulses aligned to the same receiver sample](docs/images/wireforge_mitm_timing.svg)
+**Try the counterexample.** Open [the explorer](docs/demo/index.html) locally with
+`trace_data.js` beside it, or serve `docs/` as static files. Select Act 3 and move
+the tap one clock early or late. All three trials produced a pulse. Only one
+changed the sampled frame. In Act 4, select DMEM address 56 to see the upstream
+line stay high as the downstream node falls. The 90-second tour uses all 308,297
+recorded clocks in a lossless trace, with no network requests.
 
 [Datasheet](docs/info.md) · [Architecture](docs/ARCHITECTURE.md) ·
-[ISA v0.2](docs/ISA.md) · [Firmware](programs/README.md) ·
-[Verification](docs/VERIFICATION.md) · [Formal](docs/FORMAL.md) ·
-[Physical sign-off](docs/SIGNOFF.md)
+[ISA v0.3](docs/ISA.md) · [Original firmware](programs/README.md) ·
+[Post-freeze sources](programs/post_freeze/) · [Tools](tools/README.md) ·
+[Verification](docs/VERIFICATION.md) · [Formal](docs/FORMAL.md) · [Signoff](docs/SIGNOFF.md)
+
+## How the four acts work
+
+1. **Listen.** With both cores halted, capture writes 42 edge records to DMEM.
+   The host computes the GCD of the inter-edge gaps and samples eight bits
+   after each start. Both headers decode to `0xD3` at 64 clocks/bit. The
+   inference assumes clean, idle-high, integer-clock NRZ and repeated framing.
+2. **Hot-load.** At 1 MHz, management SPI writes a 53-word relay and an
+   8-word tap, assigns pins and configures CRC and capture. Both cores start
+   with one control byte. The host stays off the wire through both frames.
+3. **Relay.** Frame 1, `D235FF0E`, passes intact. The second header triggers
+   the tap. The input CRCs pass, yet the receiver reads `D335EF50` in place
+   of `D335FF50` at center alignment. The original CRC byte remains.
+4. **Read back.** SPI returns 70 words. Packed inputs change `7 → 1 → 7`
+   at active clocks 3813 and 3814. The two offset controls are separate
+   gate runs in the same trace. The digital receiver samples once per bit.
 
 ## What stays fixed
 
-Two 16-bit cores fetch from independent 512-word IHP SRAMs. Each has a
-24-bit deadline timer. `XPUT` enqueues a word in one cycle and the peer
-can consume it with `XGET` on the next clock. Shared logic provides four
-events, a programmable CRC and a timestamped edge recorder.
+Jane Street ASIC competition · Tiny Tapeout · IHP SG13CMOS5L · 48 MHz · 4 KiB SRAM
 
-The fixed Mode 0 management SPI port loads code and moves data. **Every
-emulated wire protocol runs in firmware**, including the separate SPI
-master and slave. A single 512 × 32 SRAM holds payloads and traces.
-Its arbiter serves host words first, then capture through a four-entry
-queue, then core 0 and core 1.
+Two 16-bit cores each have a private 512×16 instruction SRAM and a 24-bit
+deadline timer. A word enqueued with `XPUT` at N is available to `XGET` at
+N+1. Shared resources include four events, programmable CRC and 512×32 DMEM.
+Host words get the port first. A four-entry queue preserves capture timestamps
+while writes wait. Each emulated protocol runs in firmware. The fixed Mode 0
+SPI port manages the chip.
 
-![Dual-core microarchitecture with three IHP SRAM banks](docs/images/wireforge_arch.svg)
+![Dual-core architecture and unconditional input synchronizers](docs/images/wireforge_arch.svg)
 
-## Eleven firmware images exercised at the pins
-
-The two full gate-level runs loaded all eleven sources over SPI. Sizes
-are assembled 16-bit words per core. Rates are nominal digital test
-conditions. The [firmware guide](programs/README.md) gives ownership
-masks, descriptors, wiring and limits.
-
-| Image | Words | Routed functional test |
-| --- | ---: | --- |
-| [uart_tx](programs/uart_tx.asm) | 17 | 8N1, 417 or 48 clocks per bit |
-| [uart_rx](programs/uart_rx.asm) | 31 | Nominal 115,200 baud and 1 Mbaud, ±1% RX skew |
-| [spi_master](programs/spi_master.asm) | 49 | Modes 0–3 at 1, 2 and 4 MHz |
-| [spi_slave](programs/spi_slave.asm) | 47 | Modes 0–3, 6/12/24 clocks per half-period |
-| [i2c_master](programs/i2c_master.asm) | 78 | Repeated START, 197-clock stretch, three NACK sites |
-| [usb_ls_tx](programs/usb_ls_tx.asm) | 91 | 1.5 Mbit/s packets, stuffing, CRC5/16 and EOP |
-| [usb_ls_rx](programs/usb_ls_rx.asm) | 147 | Loopback, ±1.5% skew and bad CRC rejection |
-| [bridge_uart_spi_c0](programs/bridge_uart_spi_c0.asm) | 54 | Pack two UART bytes and send the reply at 1 Mbaud |
-| [bridge_uart_spi_c1](programs/bridge_uart_spi_c1.asm) | 30 | Four 16-bit exchanges in Mode 0 at 2 MHz |
-| [mitm_relay_c0](programs/mitm_relay_c0.asm) | 51 | Relay and check custom CRC-8, record both sides |
-| [mitm_glitch_c1](programs/mitm_glitch_c1.asm) | 8 | EVT0-triggered open-drain pulse, offsets 279/280/281 |
-
-USB coverage stops at packets. The tests assume ideal digital levels.
-Enumeration, electrical compliance and operation on a physical board
-remain unverified.
+The [11 original images](programs/README.md) cover UART, four-mode SPI,
+I²C, USB low-speed packets, a UART–SPI bridge and a single-frame injector.
+The [23 additional images](docs/FLEXIBILITY.md#catalog-and-peer-checks)
+include CAN, HDLC, SWD, JTAG, I²S, Manchester and the two-frame relay.
+The largest new program uses 101/512 words. “Unknown” means specified after
+freeze. Only the four-act exercise infers timing and a header from a recording.
 
 ## Evidence for the frozen design
 
-**RTL freeze approved** for `m4_final-ngxkviv8`. Formal run `m4-gMnyN5az`
-and GLS run `m4_final-W6Us2ROP` use the same routed implementation.
-[Full output hashes and corner tables](docs/SIGNOFF.md) ·
-[Machine-readable formal receipt](formal/result.json)
+[Snapshot](scripts/m5_v2.json) `m5_v2-wngI5hIV` · routed netlist SHA-256
+`355760909853ec1925964f623b26f5ccb91e42fa69c430ca0c549a14b71bf1ff`
 
-| Measurement | Result | Scope |
-| --- | --- | --- |
-| STA, 20.83 ns | Worst setup **+2.602642 ns**, hold **+0.066515 ns** | Three corners under sign-off constraints, zero setup/hold/cap/fanout/slew violations |
-| Implementation | 27,982 standard cells, 1,418 rising-edge DFFs, 3 SRAMs | No falling-edge registers |
-| Routing and GDS | 0 overflow, 0 detailed DRC and antenna violations | KLayout 328 rules, 0 markers |
-| Netgen LVS | **MATCH** | DEF-extracted, hierarchical/black-box LVS |
-| NL vs powered NL | 97,004 instances, 74,723 non-power port connections | 0 differences |
-| [Metal4 grid](docs/images/wireforge_floorplan.svg) | 116 stripes, 58 per net | 41 custom + 17 regular per net, 9/9 SRAM terminals connected |
-| Typical static IR drop | VPWR 0.147 mV, VGND 0.123 mV | Worst tile estimates |
-| Offline TT Precheck | 10/10 | Hosted Precheck pending |
-| Toolchain and RTL | 324 Python tests, 15/15 RTL | Icarus and cocotb for RTL |
-| Differential | 2,081,600 clocks, 0 mismatches | 100 seeded program pairs |
-| Mutation testing | 43/43 combined, 42/43 pins only | Each of Verilator and Icarus, `H04-cs-reset` survives pins only |
-| Formal | 7 safety groups, 65/65 covers | BMC and unbounded induction, plus 650-step SPI replay |
-| Gate equivalence | 1,418/1,418 next states, 364/364 observations | Reset and step, 0 unresolved |
-| Baseline GLS | 7/7, 638,510 clocks | Pin lockstep subset |
-| Full functional GLS | 15/15, 1,307,117 clocks **per mode** | Eight-worker and single-process runs, zero skips, no SDF |
+| Check | Measured result |
+| --- | --- |
+| [Three-corner STA](docs/SIGNOFF.md) | Slow setup **+1.327591 ns**, fast hold **+0.055690 ns**, cap/fanout/slew violations 0/0/0 |
+| OpenSTA CDC | 16/16 unconditional 2-FF inputs. Slow UI/UIO settling +19.306 / +19.345 ns. Zero direct pad paths to SRAM, cores, capture, CRC or outputs |
+| Implementation | 28,392 standard cells excluding fill, 1,432 rising-edge DFFs, 3 SRAMs |
+| Physical | KLayout DRC 0 across 328 rules, Netgen LVS MATCH, NL/PNL 96,847 instances with 0 differences |
+| [Power grid](docs/images/wireforge_floorplan.svg) | 9/9 SRAM terminals. Typical static VPWR / VGND drop 0.204 / 0.201 mV |
+| Offline TT Precheck | **10/10 PASS** on `m5_v2` |
+| [Formal](docs/FORMAL.md) | 233 safety assertions passed BMC and unbounded induction. 70/70 covers |
+| [Gate equivalence](formal/result.json) | 1,432/1,432 DFFs, 364/364 observations, 0 unresolved. ABC-free SAT 2/2 UNSAT and both negative controls passed |
+| [Toolchain and RTL](docs/VERIFICATION.md) | 529 Python tests, 20/20 core + 16/16 post-freeze on Icarus and Verilator |
+| Fuzz and mutation | 2,101,400 clocks, 0 mismatches. Pins only **47/47 (100.00%)** on each simulator |
+| Functional GLS | 20/20 core cases in both modes, 1,716,985 clocks each. 16/16 post-freeze, 2,532,455 clocks |
+| [Three-corner SDF GLS](docs/SIGNOFF.md#three-corner-sdf-timing-gls) | 39/39 workloads, 47,390 interconnects and 140,865 clocks per corner, 0 reported workload violations |
 
-**Board limits.** With zero minimum input delay, UIO-to-DMEM hold stays
-positive but fast-corner UIO-to-flags slack reaches **−0.073426 ns**.
-Use synchronized AUX inputs for asynchronous levels. Registered MISO
-arrives at 3.359556 ns in the slow corner after its launching clock.
-Start management SPI at **1 MHz** and measure before increasing it.
-8 MHz is the ideal simulation ceiling. Official GitHub Actions, dynamic
-SDF simulation and board validation remain separate acceptance steps.
+[GitHub Actions](https://github.com/Xio-Shark/wireforge-asic/actions) automatically
+runs `docs`, `test`, `gds`, `precheck` and `gl_test` on every push to `main`.
+Check the run and export hashes for the revision being judged.
 
-## Two defects the model agreed with
+These are pre-silicon results. The zero-minimum-input-delay experiment exposes
+negative first-stage hold margins. Synchronizer settling slack alone cannot
+establish MTBF. Start management SPI at 1 MHz and measure board margins.
+USB coverage ends at packets. Analog pulse recovery and electrical compliance
+remain unmeasured.
 
-- **[Step 643](docs/FORMAL.md#the-fault-that-differential-testing-missed).**
-  SymbiYosys caught a host clear erasing a simultaneous ownership fault.
-  Both RTL and model had the same priority error. Reset now wins first,
-  followed by new causes, then clearing old state. The original
-  [counterexample](formal/ownership.vcd.gz) and both replay branches are preserved.
-- **[B-01](docs/VERIFICATION.md#b-01--contention-on-single-port-dmem).**
-  An independent red-team test exposed a lost read bit and a dropped
-  write during capture. The fix moved buffering to the recorder and
-  registered MISO. The test driver uses 150 clocks between read headers.
-  A legal 148-clock replay passed. The proof derives a conservative
-  144-clock bound for capacity and timestamp integrity. An out-of-contract
-  128-clock replay lost timestamp bits even with only four queued records.
+## Defects Found & Fixed
+
+| Found by | Failure and correction |
+| --- | --- |
+| V1 formal, [step 643](formal/ownership.vcd.gz) | Clearing an old fault masked a new ownership fault. New causes now win. |
+| V1 red team, [B-01](docs/VERIFICATION.md#b-01--contention-on-single-port-dmem) | Capture could corrupt a host read or lose a write. Host grant is immediate and capture writes queue. |
+| V2 idle sweep | At 4,100 idle clocks the bridge could silently write the wrong SPI word. The first-byte wait now rearms across timeouts. |
+| V2 early CS | A partial SPI slave transfer could leave MISO driving a shared bus. Firmware discards the byte and releases the pin within 48 clocks in the abort sweep. |
+| V2 long wait | Unbounded `WAIT_EVT` could wrap its age. Saturation preserves timeout behavior when bounded mode returns. |
+| V2 clock drift | The relay now samples and retimes on a 64-clock grid. Four source periods and three tap positions test centering. |
+| V2 CDC review | Direct input paths were removed. All 16 inputs feed dedicated two-flop chains unconditionally. |
 
 ## Reproduce locally
 
-With Git, Python 3.10+, Make, Icarus, Verilator and the
-[test dependencies](test/README.md) available, run from the repository root:
-
-```sh
-bash scripts/release_audit.sh
-```
-
-This checks the public file set, datasheet, links and artwork, lints the
-RTL, reconstructs the formal receipt and runs the Python and RTL suites.
-The [test guide](test/README.md) separates these checks from a fresh
-physical build or gate simulation. To change a protocol, start with the
-[assembler and RP2350 driver](tools/README.md).
+With the [test dependencies](test/README.md) and `TT_SUPPORT_TOOLS` set,
+run `bash scripts/release_audit.sh`. It checks the public files, reconstructs
+the original trace digest, checks formal evidence and runs both pins-only
+RTL suites. Fresh gate simulation requires the matching PDK and export.
+See the [assembler and RP2350 driver](tools/README.md) to try another image.
 
 ## Authorship and licensing
 
-AI tools assisted architecture, RTL, firmware, tests and writing. The
-[engineering disclosure](docs/VERIFICATION.md#ai-assisted-engineering-disclosure)
-explains how counterexamples, independent peers and gate checks were used
-to challenge generated work. Design and documentation are available under
-[Apache-2.0](LICENSE). See [third-party credits and adaptations](docs/VERIFICATION.md#third-party-licenses--attributions).
+Read the [AI-assisted engineering disclosure](docs/VERIFICATION.md#ai-assisted-engineering-disclosure)
+and [third-party credits](docs/VERIFICATION.md#third-party-licenses--attributions).
+Design and documentation are released under [Apache-2.0](LICENSE).

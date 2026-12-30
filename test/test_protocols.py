@@ -209,38 +209,69 @@ async def spi_master_modes(dut):
             await b.check(running=1)
 
 
+async def slave_byte(b, mode, byte, half, edges=16):
+    cpol, cpha = mode >> 1, mode & 1
+    for _ in range(24):
+        await b.tick(uio=8 | cpol)
+        assert b.oe == 0
+    bus = cpol | (0 if cpha else byte >> 7 << 1)
+    b.uio = bus
+    await b.idle(12)
+    value = 0
+    for edge in range(edges):
+        bus ^= 1
+        if edge % 2 == cpha:
+            assert b.oe == 4
+            value = value << 1 | (b.out >> 2 & 1)
+        else:
+            index = edge // 2 + (1 - cpha)
+            if index < 8:
+                bus = bus & 1 | ((byte >> (7 - index) & 1) << 1)
+        b.uio = bus
+        await b.idle(half)
+    return value
+
+
 @cocotb.test()
 async def spi_slave_modes(dut):
     b = Pins(dut)
-    incoming, replies = b"\x25\xe2\x01", b"\xc3\x69\xba"
+    incoming, replies = bytes([0x25, 0xE2, 0x01, 0x96]), bytes([0xC3, 0x69, 0xBA, 0xA5])
     for mode in range(4):
-        cpol, cpha = mode >> 1, mode & 1
-        idle = 8 | cpol
+        idle = 8 | (mode >> 1)
         await b.boot(image("spi_slave", MODE=mode), idle=idle, own=4, tx=replies)
-        for byte, expected, half in zip(incoming, replies, (6, 12, 24)):
-            for _ in range(24):
-                await b.tick(uio=idle)
-                assert b.oe == 0
-            bus = cpol | (0 if cpha else byte >> 7 << 1)
-            b.uio = bus
-            await b.idle(12)
-            value = 0
-            for edge in range(16):
-                bus ^= 1
-                if edge % 2 == cpha:
-                    assert b.oe == 4
-                    value = value << 1 | (b.out >> 2 & 1)
-                else:
-                    index = edge // 2 + (1 - cpha)
-                    if index < 8:
-                        bus = bus & 1 | ((byte >> (7 - index) & 1) << 1)
-                b.uio = bus
-                await b.idle(half)
+        for byte, expected, half in zip(incoming, replies, (6, 12, 24, 240)):
+            assert await slave_byte(b, mode, byte, half) == expected
             await b.idle(4)
-            assert value == expected and b.oe == 0
+            assert b.oe == 0
         b.uio = idle
         assert await b.pop() == incoming
         await b.check(running=1)
+
+
+@cocotb.test()
+async def spi_slave_abort(dut):
+    b = Pins(dut)
+    latencies = []
+    for mode in range(4):
+        idle = 8 | (mode >> 1)
+        await b.boot(image("spi_slave", MODE=mode), idle=idle, own=4, tx=[0xA5, 0x69])
+        assert await slave_byte(b, mode, 0xD3, 6, edges=6) == 0b101
+        assert b.oe == 4
+        for latency in range(1, 49):
+            await b.tick(uio=idle)  # Deassert CS_N with SCLK frozen at CPOL.
+            if not b.oe:
+                break
+        assert b.oe == 0, (mode, latency)
+        latencies.append(latency)
+        await b.idle(4)
+        await b.check(running=1, error=True)
+        assert await b.pop() == b""
+        await b.ctrl(0x41)
+        assert await slave_byte(b, mode, 0x97, 60) == 0x69
+        b.uio = idle
+        assert await b.pop() == bytes([0x97])
+        await b.check(running=1)
+    dut._log.info("SPI slave abort to high-Z in modes 0..3 (clocks) %s", latencies)
 
 
 async def i2c_transaction(b, *, stretch=0, nack=None):
@@ -348,6 +379,30 @@ async def autonomous_uart_spi_bridge(dut):
     assert await b.check(running=3) == (5, 5)
 
 
+@cocotb.test()
+async def bridge_idle_boundary(dut):
+    b = Pins(dut)
+    await b.boot(image("bridge_uart_spi_c0"), image("bridge_uart_spi_c1"), own=0x2C02, idle=1)
+    for idle in range(4095, 4107):
+        for word in (0x0303, 0x92A5):
+            # Retain IMEM. Restart with the same gated RUN alignment as boot().
+            b.ui, b.uio = 4, 1
+            await b.ctrl(0x4C)
+            await b.ctrl(3)
+            b.ui = 0x0C
+            await b.idle(2)
+            peer, line = SpiPeer(), []
+            for level in [1] * idle + uart(word.to_bytes(2, "big"), 48) + [1] * 1600:
+                await b.tick(uio=level | peer.miso << 4)
+                assert b.uo == 2 and not b.oe & 1
+                peer.observe(b.cycles, b.out >> 2, b.oe >> 2)
+                line.append(int(not b.oe & 2 or bool(b.out & 2)))
+            assert peer.frames == [word], (idle, word, peer.frames)
+            assert peer.registers == ({0x12: 0xA5} if word == 0x92A5 else {})
+            check_uart(line, bytes([0x96, 0]), 48)
+            assert await b.check(running=3) == (5, 5)
+
+
 # Low speed, in UIO[1:0] order (D-, D+).
 J, K, SE0 = 2, 1, 0
 PACKETS = [(0x69, 0x70 | 4 << 7), (0xC3, b"\xff" * 8)]
@@ -452,16 +507,12 @@ def crc8(data):
 @cocotb.test()
 async def inline_crc8_capture_and_glitch(dut):
     b = Pins(dut)
-    for shift, header, bad_crc in [
-        (0, 0xD3, False),
-        (-1, 0xD3, False),
-        (1, 0xD3, False),
-        (0, 0xD2, False),
-        (0, 0xD2, True),
-    ]:
+    cases = [(p, s, 0xD3, False) for p in (63.36, 64.0, 64.125, 64.64) for s in (-1, 0, 1)]
+    cases.extend([(64, 0, 0xD2, False), (64, 0, 0xD2, True)])
+    for period, shift, header, bad_crc in cases:
         await b.boot(
             image("mitm_relay_c0"),
-            image("mitm_glitch_c1", OFFSET=280 + shift),
+            image("mitm_glitch_c1", OFFSET=279 + shift) if shift else image("mitm_glitch_c1"),
             own=0x0402,
             idle=7,
             crc=(8, 0x9B, 0xA7, False),
@@ -471,7 +522,7 @@ async def inline_crc8_capture_and_glitch(dut):
         frame = body + bytes([crc8(body) ^ bad_crc])
         symbols = [0, *(bit for byte in frame for bit in bits(byte)[::-1]), 1]
         start = 96
-        upstream = [1] * start + list(waveform(symbols, 64)) + [1] * 2000
+        upstream = [1] * start + list(waveform(symbols, period)) + [1] * 2000
         downstream, tap = [], []
         for t, source in enumerate(upstream):
             assert not b.out & b.oe and not b.oe & ~6
@@ -482,9 +533,10 @@ async def inline_crc8_capture_and_glitch(dut):
             await b.tick(uio=source | level * 6)
 
         selected = header == 0xD3
-        target = start + 7 + 20 * 64 + 32 + shift
+        target = start + 37 + 20 * 64 + 32 + shift
         assert tap == ([target] if selected else [])
-        expected = [1] * 7 + upstream[:-7]
+        expected = [1] * (start + 37) + list(waveform(symbols, 64))
+        expected.extend([1] * (len(upstream) - len(expected)))
         if selected:
             expected[target] = 0
         assert downstream == expected
@@ -494,28 +546,35 @@ async def inline_crc8_capture_and_glitch(dut):
         received = bytes(unpack(sampled[i : i + 8][::-1]) for i in (1, 9, 17, 25))
         flipped = selected and not shift
         assert received == frame[:2] + bytes([0xEF if flipped else 0xFF, frame[3]])
+        if selected:
+            assert frame == bytes.fromhex("D335FF50")
+            assert received == (bytes.fromhex("D335EF50") if flipped else frame)
         assert (crc8(received[:3]) != received[3]) == (flipped or bad_crc)
         await b.check(done=3, error=bad_crc)
         assert await b.pop() == bytes([bad_crc])
 
-        # CAP_CTL executes at active cycle 4. The delta excludes the edge itself.
+        # CAP_CTL at active cycle 4 uses the pad sample from cycle 2.
         packed = [source | level * 6 for source, level in zip(upstream, expected)]
-        transitions = [(t, packed[t]) for t in range(5, len(packed)) if packed[t] != packed[t - 1]]
+        transitions = [(t, packed[t]) for t in range(3, len(packed)) if packed[t] != packed[t - 1]]
         count = await b.read(0x14)
         assert count == len(transitions) and 0 < count < 512
-        trace, elapsed = [], 4
+        trace, elapsed = [], 2
         for word in await b.fetch(2, 0, count):
             elapsed += (word >> 16) + 1
             trace.append((elapsed, word & 0xFFFF))
         assert trace == transitions
         if selected:
             assert [(t - start, p) for t, p in trace if target <= t <= target + 1] == [
-                (1319 + shift, 1),
-                (1320 + shift, 7),
+                (1349 + shift, 1),
+                (1350 + shift, 7),
             ]
 
+
+@cocotb.test()
+async def inline_arbitration(dut):
+    b = Pins(dut)
     # Hand the tap back to the relay after a conflicting capture request.
-    # Both cores issue CAP_CTL at cycle 7. Stop must preserve the edge at 4.
+    # Both cores issue CAP_CTL at cycle 7. Stop must preserve the pad edge at 4, consumed at 6.
     await b.boot(
         assemble("CAP_CTL 1\nDELAY 4\nCAP_CTL 2\nHALT"),
         assemble("""
@@ -534,7 +593,7 @@ async def inline_crc8_capture_and_glitch(dut):
         await b.tick(uio=1 if b.oe & 4 else 7)
     assert await b.read(0x11) == 3  # RET at depth one returned to the first HALT.
     assert await b.read(0x14) == 1
-    assert await b.fetch(2, 0, 1) == [0x00020001]
+    assert await b.fetch(2, 0, 1) == [0x00040001]
     assert await b.status() == bytes([6, 0x26, 0x10, 8])
     assert await b.read(0x13) == 4  # Core 1 attempted the relay's UIO1.
     await b.write(0, 0x0600)

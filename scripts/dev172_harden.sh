@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
-# Run scripts/dev172_sync.sh first. Each invocation uses a fresh snapshot.
+# Copy only declared local inputs including uncommitted V2 work.
 set -euo pipefail
-tag=m1
+cd "$(dirname "$0")/.."
+tag=m5_v2
 if [[ $# == 2 && $1 == --tag && $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]]; then
     tag=$2
 elif [[ $# != 0 ]]; then
-    echo "Usage: $0 [--tag m2]" >&2
+    echo "Usage: $0 [--tag m5_v2]" >&2
     exit 2
 fi
-exec ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=15 \
-    -o ServerAliveCountMax=3 dev172 "timeout 4h bash -se -- $tag" <<'REMOTE'
+remote() {
+    timeout 15000 ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=15 \
+        -o ServerAliveCountMax=3 dev172 "$@"
+}
+base=m2
+if [[ $tag == m1 ]]; then base=m1; fi
+dir=$(remote "cd ~/work/competitions/wireforge-asic && mktemp -d $base/$tag-XXXXXXXX")
+[[ $dir =~ ^$base/$tag-[[:alnum:]]{8}$ ]]
+echo "dev172:~/work/competitions/wireforge-asic/$dir"
+COPYFILE_DISABLE=1 tar --format=ustar -cf - info.yaml librelane_plugin_sram_pdn.py odb_stripes.py \
+    src/{*.v,config.json,pdn_cfg.tcl} tools/*.py test/{Makefile,tb.v,test.py,sram_model/*.v} \
+    scripts/{check_m1.py,sram_psm.py,dev172_harden.sh,check_signoff.py,signoff_sta.tcl} |
+    remote "cd ~/work/competitions/wireforge-asic/$dir && tar --no-same-owner -xf -"
+remote "cd ~/work/competitions/wireforge-asic/$dir && timeout 4h bash -se -- $tag" <<'REMOTE'
 set -Euo pipefail
 tag=$1
 trap 'echo "$tag failed at line $LINENO in $PWD" >&2' ERR
@@ -21,32 +34,16 @@ rev=e73adb4045731ddec21634146d536380057f6a26
 version_dir="$PDK_ROOT/ciel/ihp-sg13/versions/$rev"
 image=ghcr.io/librelane/librelane:3.1.0
 top=tt_um_xioshark_wireforge
-base=m2
-if [[ $tag == m1 ]]; then base=m1; fi
-mkdir -p "$root/$base"
-run=$(mktemp -d "$root/$base/$tag-XXXXXXXX")
-echo "$tag directory: $run"
-cd "$run"
-mkdir -p tt "runs/$tag" test scripts src
-cp -a "$root/repo"/{info.yaml,librelane_plugin_sram_pdn.py,odb_stripes.py} .
-# rsync intentionally retains old remote files. Only freeze declared RTL.
-python - "$root/repo/src" <<'PY'
+run=$PWD
+mkdir -p tt "runs/$tag"
+python - <<'PY'
 from pathlib import Path
-import shutil
-import sys
 import yaml
 
 files = yaml.safe_load(Path("info.yaml").read_text())["project"]["source_files"]
-if not files or len(set(files)) != len(files):
-    sys.exit("Missing or duplicate sources in info.yaml")
-for name in [*files, "config.json", "pdn_cfg.tcl"]:
-    if Path(name).name != name or (name in files and not name.endswith(".v")):
-        sys.exit(f"Invalid source name {name}")
-    shutil.copy2(Path(sys.argv[1]) / name, "src")
+if not files or sorted(files) != sorted(f.name for f in Path("src").glob("*.v")):
+    raise SystemExit("RTL inventory differs from info.yaml")
 PY
-cp -a "$root/repo"/test/{Makefile,tb.v,test.py,sram_model} test/
-cp -a "$root/repo/tools" .
-cp "$root/repo"/scripts/{check_m1.py,sram_psm.py,dev172_harden.sh,check_signoff.py,signoff_sta.tcl} scripts/
 test "$(cat "$version_dir/$PDK/SOURCES")" = "IHP-Open-PDK $rev"
 for model in test/sram_model/*.v; do
     cmp "$model" "$version_dir/$PDK/libs.ref/sg13cmos5l_sram/verilog/${model##*/}"
@@ -64,11 +61,13 @@ for pkg in ("gdstk", "klayout", "yowasp-yosys", "pyyaml"):
     print("TT Python", pkg, m.version(pkg))'
 } | tee versions.txt
 "$root/venv/bin/python" "$root/tt/tt_tool.py" --create-user-config --pdk "$PDK" 2>&1 | tee config.log
-python - <<'PY'
+python - "$tag" <<'PY'
 import json, sys, yaml
 from pathlib import Path
 files = yaml.safe_load(Path("info.yaml").read_text())["project"]["source_files"]
-if json.loads(Path("src/config_merged.json").read_text())["VERILOG_FILES"] != ["dir::" + f for f in files]:
+merged = Path("src/config_merged.json")
+config = json.loads(merged.read_text())
+if config["VERILOG_FILES"] != ["dir::" + f for f in files]:
     sys.exit("Merged Verilog list differs from info.yaml")
 PY
 sha256sum src/config_merged.json >> inputs.sha256
@@ -125,6 +124,7 @@ if [[ $tag == m1 && ! -f src/wf_dmem_cap.v ]]; then
     python scripts/check_m1.py | tee signoff.log
 else
     python scripts/check_signoff.py --tag "$tag" --sta | tee signoff.log
+    python scripts/check_signoff.py --tag "$tag" | tee recheck.log
 fi
 (( flow_rc == 0 && gls_rc == 0 && precheck_rc == 0 ))
 REMOTE

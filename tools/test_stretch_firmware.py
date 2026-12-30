@@ -1,4 +1,4 @@
-"""WireForge v0.2 stretch firmware. External peers use pin levels and clocks."""
+"""WireForge v0.3 stretch firmware. External peers use pin levels and clocks."""
 
 from pathlib import Path
 
@@ -401,6 +401,20 @@ def bridge_exchange(chip, slave, request, expected, idle=64):
         assert tx[start : start + 480] == uart_frame(byte)
 
 
+@pytest.mark.parametrize("idle", range(4090, 4111))
+@pytest.mark.parametrize("period", [47.52, 48, 48.48])
+@pytest.mark.parametrize("command,value", [(0x03, 0x03), (0x92, 0xA5)])
+def test_bridge_idle_boundary(idle, period, command, value):
+    chip = device("bridge_uart_spi_c0", "bridge_uart_spi_c1", ownership=(2, 0x2C))
+    slave = RegisterSlave()
+    chip.control(3)
+    request = uart_frame(command, period) + uart_frame(value, period)
+    bridge_exchange(chip, slave, request, 0, idle)
+    assert slave.transfers == [(command, value)]
+    assert slave.registers == ({0x12: 0xA5} if command == 0x92 else {})
+    assert not chip.irq_sw_sticky
+
+
 @pytest.mark.parametrize("period", [47.52, 48, 48.48])
 def test_zero_host_bridge(period):
     chip = device("bridge_uart_spi_c0", "bridge_uart_spi_c1", ownership=(2, 0x2C))
@@ -458,6 +472,7 @@ def capture_trace(host, port):
     return trace
 
 
+@pytest.mark.parametrize("period", [63.36, 64.0, 64.125, 64.64])
 @pytest.mark.parametrize(
     "header,last,bad_crc,shift",
     [
@@ -470,10 +485,10 @@ def capture_trace(host, port):
         (0xD2, 0xFF, True, 0),
     ],
 )
-def test_inline_relay_capture(header, last, bad_crc, shift):
+def test_inline_relay_capture(header, last, bad_crc, shift, period):
     chip = device("mitm_relay_c0", ownership=(2, 4))
     host, port = connect(chip)
-    overrides = {"OFFSET": 280 + shift} if shift else {}
+    overrides = {"OFFSET": 279 + shift} if shift else {}
     host.load_imem(1, image("mitm_glitch_c1", **overrides))
     host.configure_crc(8, 0x9B, 0xA7)
     host.configure_capture(7)
@@ -481,7 +496,10 @@ def test_inline_relay_capture(header, last, bad_crc, shift):
     frame = body + bytes([frame_crc(body) ^ bad_crc])
     symbols = [0] + [b for byte in frame for b in bits(byte)[::-1]] + [1]
     start = 96
-    upstream = [1] * start + [b for b in symbols for _ in range(64)] + [1] * 2000
+    upstream = [1] * start + [
+        b for i, b in enumerate(symbols)
+        for _ in range(round((i + 1) * period) - round(i * period))
+    ] + [1] * 2000
     downstream, events, tap, consumed = [], [], [], []
     chip.control(3)
     for t, source in enumerate(upstream):
@@ -498,15 +516,16 @@ def test_inline_relay_capture(header, last, bad_crc, shift):
         if previous & 1 and not chip.events & 1:
             consumed.append(t)
 
-    # UIO samples the registered drivers on the next edge.
+    # Feedback sees the output register on the following edge.
     selected = header == 0xD3
-    trigger = start + 16 * 64 + 10
+    trigger = start + 16 * 64 + 41
     assert events == ([trigger] if selected else [])
     assert consumed == [t + 1 for t in events]
-    first = start + 7
+    first = start + 37
     target = first + 20 * 64 + 32 + shift
     assert tap == ([target] if selected else [])
-    expected = [1] * 7 + upstream[:-7]
+    expected = [1] * first + [b for b in symbols for _ in range(64)]
+    expected += [1] * (len(upstream) - len(expected))
     if selected:
         expected[target] = 0
     assert downstream == expected
@@ -525,7 +544,7 @@ def test_inline_relay_capture(header, last, bad_crc, shift):
     # Compare every normal edge and both edges of the one-clock disturbance
     # to the predicted timeline, including the first delta from CAP_CTL.
     packed = [source | bus * 6 for source, bus in zip(upstream, expected)]
-    arm = 4
+    arm = 4 - 2  # CAP_CTL at clock 4 consumes pad sample 2.
     transitions = [
         (t - arm, packed[t]) for t in range(arm + 1, len(packed)) if packed[t] != packed[t - 1]
     ]

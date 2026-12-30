@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit a WireForge snapshot from its root on dev172 (TT Python environment).
 
-Run with --tag m2 --sta to generate fresh routed reports in offline Docker.
+Run with --tag m5_v2 --sta to generate fresh routed reports in offline Docker.
 Omit --sta to recheck the reports. A failed gate returns a nonzero exit code.
 """
 
@@ -26,8 +26,8 @@ from check_m1 import TOP, SRAMS, require
 CORNERS = ("nom_slow_1p08V_125C", "nom_typ_1p20V_25C", "nom_fast_1p32V_m40C")
 IMAGE = "ghcr.io/librelane/librelane:3.1.0"
 NUMBER = r"[-+0-9.eE]+"
-ZERO_MIN = ("uio_cap", "uio_dmem", "uio_all")
-GROUPS = ("rise_rise", "imem0_dmem", "imem1_dmem", "miso_q", *ZERO_MIN)
+GROUPS = ("rise_rise", "imem0_dmem", "imem1_dmem", "miso_q")
+PADS = {f"{bus}_in[{bit}]": (bus, bit) for bus in ("ui", "uio") for bit in range(8)}
 
 
 def step(run, name):
@@ -197,6 +197,50 @@ def electrical(metrics, corner):
             for k in ("cap", "fanout", "slew")}
 
 
+def cdc(report, registers):
+    """Check the full fanout inventory independently against the STA path endpoints."""
+    rows = list(csv.reader((report / "cdc.tsv").read_text().splitlines(), delimiter="\t"))
+    require(len(rows) == 16 and {r[0] for r in rows} == set(PADS), "Incomplete pad traversal")
+    require(len({pin for r in rows for pin in (r[1], r[3])}) == 32, "Shared synchronizer")
+    for suffix in ("min", "max", "zero_min"):
+        require((report / f"forbidden_dmem.{suffix}.rpt").read_text().strip() == "No paths found.",
+                f"Unexpected direct DMEM path ({suffix})")
+    data = {}
+    for pad, d1, q1, d2, q2 in rows:
+        bus, bit = PADS[pad]
+        prefix = "host." if bus == "ui" else "uio_"
+        key = f"{bus}_{bit}"
+        # The final NL chooses a single net name for RTL aliases.
+        aliases = {"ui_1": "capture.host_data[0]", "ui_2": "host.deselect"}
+        require(q1 == f"{prefix}sync1_q[{bit}]" and
+                q2 in (f"{prefix}sync2_q[{bit}]", aliases.get(key)),
+                f"Unexpected sync nets {pad}: {q1}, {q2}")
+        for pin, net in ((d1, q1), (d2, q2)):
+            require(pin.endswith("/D") and registers.get(pin[:-2]) == net, f"Bad DFF {pin} {net}")
+        item = dict(first=q1, second=q2)
+        for kind, src, dst in (("pad", pad, d1), ("settle", d1[:-1] + "Q", d2)):
+            for suffix in (("max", "min", "zero_min") if kind == "pad" else ("max", "min")):
+                f = report / f"{kind}_{key}.{suffix}.rpt"
+                check = "max" if suffix == "max" else "min"
+                path = paths(f, check, 1)[0]
+                require(path["src"] == src and path["dst"] == dst and
+                        abs(path["capture"] - path["launch"] - (20.83 if check == "max" else 0)) < 1e-5,
+                        f"Wrong CDC path in {f}: {path}")
+                if suffix != "zero_min":
+                    require(path["slack"] > 0, f"CDC timing failure {path}")
+                item[kind + "_" + suffix] = path
+        for field in ("slack", "arrival"):
+            require(abs(item["pad_min"][field] - item["pad_zero_min"][field] - 4.166) < 1e-5,
+                    f"Bad zero delay sensitivity {pad}")
+        data[pad] = item
+    for bus in ("ui", "uio"):
+        group = [v for name, v in data.items() if PADS[name][0] == bus]
+        slack = min(v["settle_max"]["slack"] for v in group)
+        hold = min(v["pad_zero_min"]["slack"] for v in group)
+        print(f"{bus} 8/8 exclusive, settling {slack:.6f}, zero-min pad hold {hold:+.6f} ns")
+    return data
+
+
 def check_timing(run, report, corner, metrics):
     scene = step(run, "openroad-stapostpnr") / corner
     require(metrics[f"timing__unannotated_net_filtered__count__corner:{corner}"] == 0,
@@ -216,11 +260,11 @@ def check_timing(run, report, corner, metrics):
             "Unexpected timing exception")
     require("create_clock -name clk -period 20.8300 " in sdc and
             "set_propagated_clock [get_clocks {clk}]" in sdc, "Wrong clock or ideal CTS")
-    for bit in range(8):
+    for pad in PADS:
         lines = [s for s in sdc.splitlines() if s.startswith("set_input_delay ")
-                 and f"uio_in[{bit}]" in s]
+                 and pad in s]
         require(len(lines) == 1 and lines[0].startswith("set_input_delay 4.1660 -clock ")
-                and "-min" not in lines[0] and "-max" not in lines[0], f"Check UIO{bit} delay")
+                and "-min" not in lines[0] and "-max" not in lines[0], f"Check {pad} delay")
     registers, miso_pin = check_registers(report, metrics)
     result = {}
     for check, delay, count in (("setup", "max", 10), ("hold", "min", 5)):
@@ -237,7 +281,7 @@ def check_timing(run, report, corner, metrics):
             require(abs(a["slack"] - b["slack"]) < 1e-5, f"{corner} {check} STA replay mismatch")
         require(abs(top[0]["slack"] - values["ws"]) < 1e-5, f"Path/WS mismatch in {scene}")
         values["top"] = top
-        for group in (*GROUPS, *(f"uio_cap_{i}" for i in range(8))):
+        for group in GROUPS:
             p = paths(report / f"{group}.{delay}.rpt", delay, 1)[0]
             require(p["slack"] >= values["ws"] - 1e-5, f"Filtered path below WS: {p}")
             expected = 20.83 if delay == "max" else 0
@@ -248,19 +292,7 @@ def check_timing(run, report, corner, metrics):
             if group == "miso_q":
                 require(p["src"] == miso_pin and p["dst"] == "uo_out[0]",
                         f"Unexpected MISO path {p}")
-            if group.startswith("uio"):
-                require(p["src"].startswith("uio_in[") and
-                        (group == "uio_all" or p["dst"].startswith("dmem/A_")),
-                        f"Unexpected UIO path {p}")
-                if group.startswith("uio_cap_"):
-                    require(p["src"] == f"uio_in[{group[-1]}]", "UIO bit mismatch")
             values[group] = p
-        if delay == "min":
-            for group in ZERO_MIN:
-                p = paths(report / f"{group}.zero_min.rpt", "min", 1)[0]
-                require(abs(p["slack"] + 4.166 - values[group]["slack"]) < 1e-5,
-                        "Input min-delay sensitivity mismatch")
-                values[group + "_zero"] = p
         for p in top + [v for v in values.values() if isinstance(v, dict)]:
             for pin in ("src", "dst"):
                 p[pin + "_net"] = registers.get(p[pin].split("/")[0], "")
@@ -268,6 +300,7 @@ def check_timing(run, report, corner, metrics):
             print(f"  {name} {p['src']} {p['src_net']} -> {p['dst']} {p['dst_net']} "
                   f"arrival={p['arrival']:.6f} required={p['required']:.6f} slack={p['slack']:+.6f}")
         result[check] = values
+    result["cdc"] = cdc(report, registers)
     return result
 
 
@@ -402,7 +435,7 @@ def tests():
                       if isinstance(node, ast.AsyncFunctionDef)
                       and any(ast.unparse(d).startswith("cocotb.test(") for d in node.decorator_list))
     cases = ET.parse(gls).findall(".//testcase")
-    require(len(expected) == 7 and sorted(t.get("name") for t in cases) == expected and
+    require(len(expected) == 9 and sorted(t.get("name") for t in cases) == expected and
             all(t.get("classname") == "test" and float(t.get("sim_time_ns")) > 0 for t in cases),
             "GLS did not run all test.py cases")
     return dict(precheck=names, gls=expected)
@@ -412,7 +445,7 @@ def verdict(timing, metrics):
     require(set(timing) == set(CORNERS), "Missing or unexpected STA corner")
     for corner, t in timing.items():
         if (t["setup"]["ws"] < 0.3 or t["hold"]["ws"] <= 0 or
-                any(c["tns"] != 0 or c["violations"] != 0 for c in t.values()) or
+                any(c["tns"] != 0 or c["violations"] != 0 for c in (t["setup"], t["hold"])) or
                 any(count != 0 for count in electrical(metrics, corner).values())):
             return "NEEDS_TIMING_FIX"
     if timing[CORNERS[0]]["setup"]["ws"] <= 0.5:
@@ -461,7 +494,7 @@ def evidence(run, reports, routing_log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", default="m2")
+    parser.add_argument("--tag", default="m5_v2")
     parser.add_argument("--sta", action="store_true", help="generate fresh OpenSTA reports")
     parser.add_argument("--reports", type=Path, default=Path("audit"))
     args = parser.parse_args()

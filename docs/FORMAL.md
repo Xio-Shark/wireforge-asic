@@ -1,10 +1,11 @@
 # Formal verification and routed equivalence
 
-**Run `m4-gMnyN5az` on [`m4_final-ngxkviv8`](SIGNOFF.md).** Seven safety
-groups passed bounded checks and unbounded k-induction. All 65 cover
-statements were reached in 64 witness traces. The separate 650-step SPI
-regression passed. The two intentional negative controls failed in the
-specified ways.
+**Run `m5_v2-zSiHUzhZ` on [`m5_v2-wngI5hIV`](SIGNOFF.md).**
+All **233 safety assertions** passed BMC and unbounded induction.
+The 16 SBY tasks include 10 cover groups with **70/70** hits, a separate
+650-step SPI regression and a deliberate reset failure. The routed
+miter and an ABC-free SAT replay each returned UNSAT for reset and step.
+Both negative controls produced the expected counterexamples.
 
 ## Recheck the receipt offline
 
@@ -83,16 +84,38 @@ Pausing the core extends wall time. These are local progress guarantees.
 
 | Job | Configured depth | Result |
 | --- | ---: | --- |
-| `safety_bmc` / `safety_prove` | 8 / 4 | 12 assertions, base and induction pass |
-| `contracts_bmc` / `contracts_prove` | 8 / 5 | 201 assertions, base and induction pass |
+| `safety_bmc` / `safety_prove` | 8 / 4 | 16 assertions, induction succeeded at step 1 |
+| `contracts_bmc` / `contracts_prove` | 8 / 5 | 217 assertions, induction succeeded at step 2 |
 | `safety_spi` | 650 | 6 assertions pass through step 649 |
 | `safety_negative` | 4 | Deliberately wrong IRQ_N reset polarity fails at step 2 |
 
-The three chip-level covers exercise reset, dual-core startup and an
-SPI/capture collision. The [contract covers](../formal/contracts.sby)
-reach 17 core, 5 byte FIFO, 5 word FIFO, 15 host, 13 capture and 7 long
-capture objectives. Module witnesses establish local reachability. They
-do not imply every condition was driven through the package pins.
+### Synchronization, qualification and long waits
+
+[Top-level assertions](../formal/top.v) track both stages of all 16 input
+chains, the two-clock pin history and reset bubbles. The [host monitor](../formal/host.vh)
+proves that one synchronized high CS_N clock between selections cannot
+rearm the parser. Without qualification it cannot shift a bit or process
+a body. A qualified selection and a CDC toggle are reachable at step 4.
+The **one-clock CS glitch** is covered at step 6. This is digital behavior
+after sampling. [OpenSTA](SIGNOFF.md) separately checks physical endpoints.
+
+The [core monitor](../formal/core.vh) proves saturation at `12'hFFF`
+during unbounded `WAIT_EVT`. Clearing SYS_CFG bit 9 causes expiry on the
+next active execution if no event wins. The [age witness](../formal/age.v)
+drives a held instruction from reset and reaches saturation followed by
+expiry at **step 4103**.
+
+| Witness groups | Hits |
+| --- | ---: |
+| Top, dual-drive bus, full-queue collision | 4 + 1 + 1 |
+| Core, byte FIFO, word FIFO | 17 + 5 + 5 |
+| Host including reserved SYS_CFG at step 102 | 16 |
+| Capture and extended capture | 13 + 7 |
+| Long wait | 1 |
+
+The dual-drive witness hits at 502 and the pin-level collision at 1091.
+Module-local witnesses establish reachability inside their harness. Only
+pin-level drivers establish reachability through the external interface.
 
 ## Why four slots preserve time
 
@@ -130,9 +153,9 @@ of superseded writes. Losslessness refers to the ISA's **saturating
 | Spacing | Evidence and limit |
 | --- | --- |
 | 150 clocks | Default [collision driver](../formal/collision.v). At clock 900 the counters are 451/447. Address 449 forwards `0x00000002`. Both counters eventually reach 512. |
-| 148 clocks | Legal red-team replay with six deselected clocks and one setup clock. The fourth read forwards `0x000000BC` at address 443. |
+| 148 clocks | Historical V1 red-team replay with six deselected clocks and one setup clock. The fourth read forwards `0x000000BC` at address 443. |
 | 144 clocks | Conservative lower bound derived for the proof, sufficient for capacity and timestamp fidelity. SPI framing still applies. |
-| 128 clocks | Deliberately out of contract. Occupancy reached four but weight reached five. At address 509 a four-clock gap produced `0x000000FE` instead of `0x000400FE`. |
+| 128 clocks | Historical V1 negative control, deliberately out of contract. Occupancy reached four but weight reached five. At address 509 a four-clock gap produced `0x000000FE` instead of `0x000400FE`. |
 
 ## Equivalence after routing
 
@@ -146,15 +169,18 @@ input bits are compared, including inactive and BIST pins, along with
    With `rst_n=0`, a mismatch in next state is UNSAT.
 2. **Preserve the relation.** Pair current Q values, leave reset, pins and
    SRAM returns free and query all next states and observations jointly.
-   The difference is UNSAT for **1,418/1,418 physical DFFs and 364/364
-   observations**, zero unresolved. The 1,406 RTL state bits map to the
-   physical flops including 12 replicated FIFO head bits.
+   The difference is UNSAT for **1,432/1,432 physical DFFs and 364/364
+   observations**, zero unresolved. The 1,420 RTL state bits map to the
+   physical flops including 12 replicas.
 3. **Inject a wrong gate.** Replacing one output buffer with an inverter
    in a copy preserves reset-state equivalence but produces SAT on the
    step query. The only differing observation is `uo_out[1]`.
 
-The independent reset review also evaluated unknown present state, inputs
-and SRAM returns with only reset asserted. Of the physical D inputs, 1,408
-resolved low, 10 high and none unknown. All three SRAM enables were low.
-The proof covers synchronous digital behavior at matched macro interfaces.
-It cannot establish SRAM internals, analog behavior or delay margins.
+The gate expansion covers 96,844 standard-cell instances including fill
+across 49 masters. It leaves 2,105 independent RTL don't-care inputs
+free. [Direct Yosys SAT](../formal/direct-sat.txt) without ABC also
+returned **2/2 UNSAT**. In the inverted-driver control, `bad_state=0`
+and only `uo_out[1]` differed, RTL 0 versus gate 1. The separate reset
+control failed at step 2 with IRQ_N high. The proof covers synchronous
+digital behavior at matched macro interfaces. SRAM internals, physical
+delay and analog behavior require separate evidence.

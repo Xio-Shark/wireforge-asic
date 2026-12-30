@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 812" width="1200" height="812" role="img" aria-labelledby="t d">
   <title id="t">Host-free UART to SPI bridge and single-clock injection</title>
-  <desc id="d">Two separate firmware pairs. The bridge converts two UART bytes to one 16-bit SPI exchange. On a custom CRC-8 link, a low sample at cycle 1415 alone changes FF to EF. Moving the pulse one cycle either way preserves FF.</desc>
+  <desc id="d">Two separate firmware pairs. The bridge converts two UART bytes to one 16-bit SPI exchange. On a custom CRC-8 link, a low sample at cycle 1445 alone changes FF to EF. Moving the pulse one cycle either way preserves FF.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#08675f"/></marker>
     <style>
@@ -34,11 +34,11 @@
     <text class="mono" x="600" y="162">92 A5</text><text class="mono" x="600" y="228">96 00</text>
   </g>
   <path stroke="#b4cbd3" stroke-width="2" d="M36 261H1164"/>
-  <text class="k" x="36" y="298">B   /   INLINE RELAY + HARDWARE CAPTURE</text>
+  <text class="k" x="36" y="298">B   /   SINGLE-FRAME RELAY + CAPTURE</text>
   <text x="1164" y="298" text-anchor="end">Custom CRC-8   /   poly 0x9B   /   seed 0xA7</text>
   <text class="bold" x="36" y="342">UIO0   →   Core 0 relay   →   UIO1 + UIO2 tap</text>
   <text class="mono" x="1164" y="342" text-anchor="end">D335FF50 → D335EF50</text>
-  <text x="36" y="378">Upstream start 96   /   Downstream start 103   /   64 clocks per bit   /   Sample payload byte 2, bit 4</text>
+  <text x="36" y="378">Upstream start 96   /   Downstream start 133   /   64 clocks per bit   /   Sample payload byte 2, bit 4</text>
 
   <rect class="box" x="36" y="401" width="1128" height="307" rx="10"/>
   <rect x="522" y="444" width="116" height="249" fill="#fff0d9"/>
@@ -46,15 +46,15 @@
   <path d="M580 444V693" stroke="#ad460c" stroke-width="2" stroke-dasharray="4 4"/>
   <text class="k" x="58" y="431">TAP OFFSET</text>
   <g class="mid">
-    <text x="348" y="431">1413</text><text x="464" y="431">1414</text>
-    <text class="bold" x="580" y="431" style="fill:#9a3906">1415</text>
-    <text x="696" y="431">1416</text><text x="812" y="431">1417</text>
+    <text x="348" y="431">1443</text><text x="464" y="431">1444</text>
+    <text class="bold" x="580" y="431" style="fill:#9a3906">1445</text>
+    <text x="696" y="431">1446</text><text x="812" y="431">1447</text>
   </g>
   <text class="k" x="918" y="431">DECODED FRAME</text>
   <rect x="48" y="531" width="221" height="72" rx="6" fill="#fce6c5"/>
-  <text class="bold" x="58" y="479">279 · early</text><text x="58" y="504">1414 → 1415</text>
-  <text class="bold" x="58" y="560">280 · on time</text><text x="58" y="586">1415 → 1416</text>
-  <text class="bold" x="58" y="641">281 · late</text><text x="58" y="666">1416 → 1417</text>
+  <text class="bold" x="58" y="479">278 · early</text><text x="58" y="504">1444 → 1445</text>
+  <text class="bold" x="58" y="560">279 · on time</text><text x="58" y="586">1445 → 1446</text>
+  <text class="bold" x="58" y="641">280 · late</text><text x="58" y="666">1446 → 1447</text>
   <path class="wave" d="M290 465H406V504H522V465H870"/>
   <path class="wave" style="stroke:#ad460c" d="M290 546H522V585H638V546H870"/>
   <path class="wave" d="M290 627H638V666H754V627H870"/>
@@ -64,6 +64,6 @@
   <text class="mono" x="918" y="490">D335FF50</text>
   <text class="mono" x="918" y="571" style="fill:#9a3906;font-weight:700">D335EF50</text>
   <text class="mono" x="918" y="652">D335FF50</text>
-  <text class="bold" x="36" y="750">38 edges per trace   /   Center hit at 1415   /   Original CRC byte 50 retained</text>
-  <text x="36" y="786">DMEM (delta, pins) at 1415 and 1416 = (287, 1) and (0, 7). Each column shows one sampled clock.</text>
+  <text class="bold" x="36" y="750">38 edges per trace   /   Center hit at 1445   /   Original CRC byte 50 retained</text>
+  <text x="36" y="786">DMEM (delta, pins) at 1445 and 1446 = (287, 1) and (0, 7). Each column shows one sampled clock.</text>
 </svg>

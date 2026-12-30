@@ -11,8 +11,9 @@ Assemble one source per core using the [toolchain](../tools/README.md).
 Set ownership while the cores are halted. Give a receiver access to the
 physical inputs by wiring them externally. The masks below only cover pins
 the program drives. Start with empty RX FIFOs and at most four TX bytes.
-Firmware IRQ requests are sticky. Clear them with `WR_CTRL[6]` and include
-the desired run mask in that same control byte.
+All input reads include the same two synchronization clocks, including
+feedback from the chip's outputs. Firmware IRQ requests are sticky. Clear
+them with `WR_CTRL[6]` and include the run mask in that same control byte.
 
 | Image | UIO pins | Ownership | Host data |
 | --- | --- | --- | --- |
@@ -35,8 +36,12 @@ Use `-D MODE=0` through `-D MODE=3`. The master accepts `-D HALF=24`,
 `12` or `6` for 1, 2 or 4 MHz. The slave follows external edges.
 Both shift MSB first. Use one byte per selection and deassert CS_N between
 bytes. The slave tests allow 24 idle clocks for preparation, 12 chip clocks
-of select setup, and at least 10 chip clocks after the final edge. A clock
-timeout releases MISO, sets the software IRQ and halts the slave.
+of select setup, and at least 10 chip clocks after the final edge. The slave
+waits for alternating SCLK levels and checks CS_N after 32 clocks without
+progress. A slow master may pause while selected. An early deselect with
+SCLK stopped releases MISO within 48 chip clocks, discards the partial RX
+byte, consumes the preloaded TX byte and raises the software IRQ. Leave
+time for release before selecting another device on the bus.
 
 ### I²C
 
@@ -65,7 +70,7 @@ Each image fits one 512-word IMEM. The table lists assembled 16-bit words.
 | `usb_ls_rx.asm` | 147 | D+ 0, D− 1 | `0x00` |
 | `bridge_uart_spi_c0.asm` | 54 | RX 0, TX 1 | `0x02` |
 | `bridge_uart_spi_c1.asm` | 30 | SCLK 2, MOSI 3, MISO 4, CS_N 5 | `0x2C` |
-| `mitm_relay_c0.asm` | 51 | Upstream 0, downstream 1 | `0x02` |
+| `mitm_relay_c0.asm` | 52 | Upstream 0, downstream 1 | `0x02` |
 | `mitm_glitch_c1.asm` | 8 | Downstream tap 2 | `0x04` |
 
 Use the [host driver](../tools/README.md#rp2350-host) with
@@ -107,7 +112,7 @@ format, CRC, stuffing or EOP error respectively and set the software IRQ.
 Reserve words 0–11 for the descriptor and trailer.
 
 The images handle one packet per reset. In the nominal 8-byte all-ones DATA0
-test, RX halts 601 clocks after EOP. Enumeration, handshake responses and
+test, RX halts 603 clocks after EOP. Enumeration, handshake responses and
 continuous transactions are outside this demo. To loop back, put TX on core 0
 and RX on core 1, resolve the driven pins back into UIO inputs and supply J
 when released. RX uses the shared CRC only after TX has finished.
@@ -119,6 +124,7 @@ consecutive 1 Mbaud 8N1 bytes. Core 0 packs them high byte first in one XPUT.
 Core 1 clocks all 16 bits MSB first under one CS_N assertion in SPI Mode 0
 at 2 MHz. Its return XPUT supplies both UART reply bytes in the same order.
 Wait for the reply before the next request. No host traffic is needed after RUN.
+The first start-bit wait stays armed across every 4096-clock timeout.
 A framing error or a missing second byte drops the request and sets the
 software IRQ. The second start bit must arrive within 1008 clocks of its wait.
 
@@ -144,15 +150,19 @@ clocks. Core 0 reports 0 in RX for a valid upstream frame or 1 plus software
 IRQ on timeout, bad stop or bad CRC.
 
 For header `0xD3`, core 0 sets EVT0 after the first payload byte. Core 1
-consumes it on the next edge and uses `OFFSET=280` to pull low for exactly
+consumes it on the next edge and uses `OFFSET=279` to pull low for exactly
 one clock at the center of payload byte 2, bit 4. A high bit flips low,
 so `D3 35 FF` becomes `D3 35 EF` downstream with the original CRC. A low bit
 stays low. A different header produces no pulse. This is a live trigger,
 so the CRC verdict follows the pulse.
 
-Count from the upstream falling edge. The relay updates after six clocks
-and capture sees the returned level at clock 7. The downstream sample is at
-`7 + 20 * 64 + 32 = 1319`. For the example the node returns high at 1320.
+Count from the upstream falling edge. Core 0 samples the synchronized
+stream at the center of each nominal bit (+32 clocks). It retimes the
+output to 64 clocks per bit for upstream periods of 63.36–64.64 clocks.
+The relay updates at +36 including synchronization. The feedback fixture
+sees the new level at +37 and capture records it at +39. The downstream
+sample is at `37 + 20 * 64 + 32 = 1349`. For the example the node returns
+high at 1350. The trace records both edges two clocks later.
 Moving the pulse one clock earlier or later leaves the sampled byte intact
 while both pulse edges remain visible in the trace.
 After both cores halt, read `DBG_CAP_CNT` and issue an SPI `RD_DMEM` burst.

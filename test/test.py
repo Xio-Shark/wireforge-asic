@@ -34,7 +34,7 @@ def core_state(c, faults):
         | c.aux << 1
         | (c.memory_result is not None)
     )
-    return (c.age & 4095) << 224 | regs << 160 | timers << 96 | pipeline << 32 | io
+    return c.age << 224 | regs << 160 | timers << 96 | pipeline << 32 | io
 
 
 class Bench:
@@ -70,7 +70,9 @@ class Bench:
             status = int.from_bytes(chip.status_bytes(), "big")
             cap = chip.capture
             shared = (
-                cap.drain_addr << 135
+                chip.uio_sync1 << 153
+                | chip.uio_sync2 << 145
+                | cap.drain_addr << 135
                 | cap.previous << 123
                 | chip.sync1 << 115
                 | chip.sync2 << 107
@@ -121,9 +123,10 @@ class Bench:
         for _ in range(n):
             await self.tick()
 
-    async def spi(self, data, *, changes=None, truncate=0):
+    async def spi(self, data, *, changes=None, truncate=0, gap=6):
         """Mode 0, MSB first at clk/6. Sample MISO just before raising SCLK."""
-        changes = changes or {}
+        # changes uses synchronized capture times. Drive pads two clocks earlier.
+        changes = {t - 2: pins for t, pins in (changes or {}).items()}
         result = bytearray(len(data))
         base = self.ui & 0xF8
         for k in range(8 * len(data) - truncate):
@@ -134,7 +137,7 @@ class Bench:
                 if phase == 2:
                     result[i] = result[i] << 1 | miso
         # Deselect with the final fall. The next speculative word may be unwritten.
-        for j in range(6):
+        for j in range(gap):
             await self.tick(base | 4, changes.get(6 * (8 * len(data) - truncate) + j))
         return bytes(result[1:])
 
@@ -170,6 +173,20 @@ class Bench:
 
 
 @cocotb.test()
+async def selected_during_reset(dut):
+    b = Bench(dut)
+    # Keep CS_N asserted through reset, then send PING without a deselect gap.
+    for ui in (0, 3, 1, 0):
+        await b.tick(ui=ui, uio=255, reset=True)
+    assert await b.spi([1, 0, 0], gap=1) == b"WF"
+    # A one-clock CS glitch must not re-arm the parser for a stray write.
+    await b.write(0, 0xFF)
+    assert await b.read(0) == 0
+    assert await b.status() == bytes([4, 4, 0, 0])
+    b.report()
+
+
+@cocotb.test()
 async def host_and_memories(dut):
     b = Bench(dut)
     await b.reset()
@@ -184,7 +201,7 @@ async def host_and_memories(dut):
         elif addr == 1:
             expected = 0x003E
         elif addr == 2:
-            expected = value & 0x1F0F
+            expected = value & 0x1F00
         elif addr == 7:
             expected = value & 0x11F
         else:
@@ -307,21 +324,22 @@ async def dual_core_and_trace(dut):
     await b.ctrl(3)
     await b.idle(50)
     assert b.chip.capture.armed
-    # AUX0 bypasses the synchronizer, AUX1 reaches the consumer two edges later.
+    # Even with 0x1C05 written, AUX and UIO reach capture together at k+2.
     await b.tick(ui=0x3C, uio=1)
+    await b.tick(ui=0x3C, uio=2)
+    assert b.chip.events == b.chip.capture.count == 0
+    await b.tick(ui=0x3C, uio=2)
     assert b.chip.events == 8
-    await b.tick(ui=0x3C, uio=2)
-    assert b.chip.events == 0
-    await b.tick(ui=0x3C, uio=2)
     await b.tick(ui=0x3C, uio=0)
+    assert b.chip.events == 0
     await b.idle(20)
     assert await b.status() == bytes([14, 14, 0, 12])
-    assert await b.read(0x14) == 6
+    assert await b.read(0x14) == 4
     assert await b.fetch(2, 128, 2) == [0x00AB0155, 0x76543210]
-    trace = await b.fetch(2, 0, 6)
-    assert trace[0] & 0xFFFF == 0x101 and trace[0] >> 16 > 0
-    assert trace[1:] == [0x102, 0x302, 0x300, 0x200, 0x10000]
-    assert await b.spi([0x32, 0, 0, 0, 0]) == bytes([2, 0x55, 6, 0])
+    trace = await b.fetch(2, 0, 4)
+    assert trace[0] & 0xFFFF == 0x301 and trace[0] >> 16 > 0
+    assert trace[1:] == [0x302, 0x10300, 0]
+    assert await b.spi([0x32, 0, 0, 0, 0]) == bytes([2, 0x55, 4, 0])
     assert await b.spi([0x33, 0, 0, 0]) == bytes([1, 0xAB, 0])
     await b.write(2, 0)
     assert await b.status() == bytes([6, 6, 0, 4])
@@ -407,7 +425,7 @@ async def check_capture_bursts(b):
                 frame = bytes([0x20, addr >> 8, addr & 255])
                 frame += b"".join(w.to_bytes(4, "big") for w in words)
                 await b.spi(frame, changes=changes)
-                for t in range(len(frame) * 48 + 6, first + n):
+                for t in range(len(frame) * 48 + 6 + 2, first + n):
                     await b.tick(uio=changes[t])
                 assert await b.fetch(2, addr, len(words)) == words
             else:
@@ -619,20 +637,20 @@ async def alu_pins_waits_and_faults(dut):
     await b.ctrl(1)
     assert b.chip.cores[0].tim == 0
     b.ui = 0x8C
-    samples = iter([0, 4, 8, 12])
+    first_sample = code.index(0x4025) - 2
     diff_flags = []
     for _ in range(160):
         c = b.chip.cores[0]
         if c.done:
             break
         insn = c.ex
-        if insn == 0x4025:
-            await b.tick(uio=next(samples))
-            diff_flags.append(c.flags & 7)
-        elif insn == 0x6841:
-            await b.tick(uio=2)
+        index = c.ex_pc - first_sample
+        if 0 <= index < 4:
+            await b.tick(uio=index << 2)
         else:
-            await b.tick(uio=0)
+            await b.tick(uio=2 if insn == 0x6841 else 0)
+        if insn == 0x4025:
+            diff_flags.append(c.flags & 7)
     assert diff_flags == [2, 4, 0, 7]
     assert c.done and c.flags < 8 and len(c.stack) == 4
     assert await b.status() == bytes([0x26, 4, 7, 8])
@@ -690,6 +708,41 @@ async def alu_pins_waits_and_faults(dut):
         await b.ctrl(0x44 | run)
         assert await b.status() == bytes([4, 6 if peer else 4, 0, 12 if peer else 0])
         assert await b.read(0x12) == await b.read(0x10) == 0
+    b.report()
+
+
+@cocotb.test()
+async def unbounded_evt_csr_timeout(dut):
+    b = Bench(dut)
+    await b.reset()
+    await b.write(0, 1)
+    await b.write(2, 0x1E0F)
+    assert await b.read(2) == 0x1E00
+    await b.load(0, assemble("""
+        WAIT_EVT 0
+        BR TO, expired
+        HALT
+    expired:
+        PIN_SET 0, 1
+        PIN_SET 0, 0
+        HALT
+    """))
+    await b.ctrl(1)
+    await b.idle(4110)
+    c = b.chip.cores[0]
+    assert (c.ex_pc, c.age, c.flags) == (0, 4095, 0)
+    # The last synchronized SCLK rise commits WR_CSR. Check from that edge.
+    await b.spi([4, 2, 0x1C, 0], gap=0)
+    commit = b.cycles
+    assert b.chip.sys_cfg == 0x1C00 and (c.ex_pc, c.age, c.flags) == (0, 4095, 0)
+    await b.tick()
+    assert (c.ex_pc, c.age, c.flags) == (1, 0, 8)
+    # Taken branch and refill put a one-clock pulse at commit + 4.
+    for expected in (0, 0, 1, 0, 0):
+        await b.tick()
+        assert int(dut.uio_out.value) == expected
+    assert b.cycles == commit + 6 and c.done
+    assert await b.status() == bytes([6, 4, 0, 0])
     b.report()
 
 

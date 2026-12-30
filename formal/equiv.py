@@ -9,10 +9,11 @@ import subprocess
 from time import monotonic
 
 TOP = "tt_um_xioshark_wireforge"
-NET = "d0a851205c19e3bfac814e300b2f7ba17455d9efcda5b74b121c6754dd39efec"
-GDS = "0301dfdbe60eb7aaa089e6d3512e7b8267c8fe058cb0f69c73c045c05ea3afe8"
+FREEZE = json.loads((Path(__file__).resolve().parents[1] / "scripts/m5_v2.json").read_text())
+SNAPSHOT = FREEZE["snapshot"]
+NET, GDS = FREEZE["netlist"], FREEZE["gds"]
 LIB = "34163f3e7de9f854afac57332ba06f1739b78e7ac35660a8a5ddd39c570124ad"
-GATE = Path("../../../m2/m4_final-ngxkviv8/tt_submission") / (TOP + ".v")
+GATE = Path("../../../m2") / SNAPSHOT / "tt_submission" / (TOP + ".v")
 LIBERTY = Path("../typ.lib")
 MACROS = {"imem0": 16, "imem1": 16, "dmem": 32}
 PRIMITIVES = {"$_AND_", "$_OR_", "$_NOT_", "$_MUX_", "$_XOR_"}
@@ -37,12 +38,12 @@ def yosys(name, script):
 def extract(net, prefix):
     # hierarchy -check rejects any instance omitted by the Liberty reader.
     # Keep unused N flags on both sides. Optimize a second gate copy just
-    # for alias discovery. The miter uses the unmerged 1418-flop design.
+    # for alias discovery. The miter uses the unmerged 1432-flop design.
     rc, log = yosys(prefix + "_extract", f"""
 read_liberty -ignore_miss_func {LIBERTY}
 read_verilog ../src/sram_bb.v {net}
 hierarchy -check -top {TOP}
-select -assert-count 1418 t:sg13cmos5l_dfrbpq_1
+select -assert-count 1432 t:sg13cmos5l_dfrbpq_1
 proc
 flatten -noscopeinfo
 setattr -set keep 1 w:*flags*
@@ -163,8 +164,8 @@ def cut(mod, q, d):
 
 def prove(prefix):
     gold, gate = module("rtl"), module(prefix)
-    rtl, labels = split(gold, 1406)
-    impl, labels2 = split(gate, 1418)
+    rtl, labels = split(gold, 1420)
+    impl, labels2 = split(gate, 1432)
     require(labels == labels2, "different port sets")
     Path(prefix + "_ports.txt").write_text("\n".join(labels) + "\n")
     mapping = pair(gold, gate, module(prefix + "_aliases"), rtl, impl, prefix)
@@ -172,17 +173,17 @@ def prove(prefix):
     idx = {b: i for i, b in enumerate(q)}
     red, nx = cut(gold, q, [rtl[b] for b in mapping.values()])
     blue, ny = cut(gate, list(mapping), [impl[b] for b in mapping])
-    require(nx == 2081 and ny == 0, (nx, ny))
+    require(nx == 2105 and ny == 0, (nx, ny))
     Path(prefix + "_cut.json").write_text(json.dumps({"modules": {"rtl": red, "impl": blue}}))
     shared = ", ".join(f".{p}({p})" for p in [*INPUTS, "dout"])
     aligned = ", ".join(f"q[{idx[b]}]" for b in reversed(mapping.values()))
     Path(prefix + "_miter.v").write_text(f"""
 module miter(input clk, ena, rst_n, base, input [7:0] ui_in, uio_in,
-  input [63:0] dout, input [1405:0] q, input [1417:0] powerup,
+  input [63:0] dout, input [1419:0] q, input [1431:0] powerup,
   input [{nx-1}:0] free, output [363:0] reference, implementation,
   output bad_state, bad);
-  wire [1417:0] aligned = {{{aligned}}};
-  wire [1417:0] next_r, next_g;
+  wire [1431:0] aligned = {{{aligned}}};
+  wire [1431:0] next_r, next_g;
   rtl r({shared}, .free(free), .q(q), .d(next_r), .obs(reference));
   impl g({shared}, .q(base ? powerup : aligned), .d(next_g), .obs(implementation));
   assign bad_state = next_r != next_g;
@@ -205,11 +206,17 @@ opt_clean
 check -assert
 sat -verify -prove bad 0 -show-inputs -show-outputs -dump_vcd {prefix}_step.vcd
 """)
-    print(f"{prefix}: 1406 RTL Q, 1418 gate D, {nx} free X, 24 pad + 340 SRAM bits")
+    print(f"{prefix}: 1420 RTL Q, 1432 gate D, {nx} free X, 24 pad + 340 SRAM bits")
     success = log.count("SAT proof finished - no model found: SUCCESS!")
     if prefix == "gate":
         require(rc == 0 and success == 2, log[-1600:])
-        print("PASS reset + step: 364/364 observations, 1418/1418 next states, 0 unresolved")
+        direct = Path("gate_proof.ys").read_text().replace("abc -g simple\n", "")
+        require("abc " not in direct, "unexpected ABC in direct SAT")
+        rc, log = yosys("direct", direct.replace("gate_reset.vcd", "direct_reset.vcd")
+                        .replace("gate_step.vcd", "direct_step.vcd"))
+        require(rc == 0 and log.count("SAT proof finished - no model found: SUCCESS!") == 2,
+                log[-1600:])
+        print("PASS reset + step: 364/364 observations, 1432/1432 next states, 0 unresolved")
     else:
         require(rc == 1 and success == 1 and "model found: FAIL!" in log
                 and Path(prefix + "_step.vcd").stat().st_size > 0, log[-1600:])
@@ -231,9 +238,9 @@ def main():
     require(sha256(LIBERTY.read_bytes()).hexdigest() == LIB, "wrong Liberty")
     instances = re.findall(rb"^ +(sg13cmos5l_\w+) (\S+) \(", original, re.M)
     cells = Counter(k.decode() for k, _ in instances)
-    require(len(instances) == 97001 and len(cells) == 47, "standard cell inventory")
+    require(len(instances) == FREEZE["stdcells"] and len(cells) == FREEZE["masters"], "standard cell inventory")
     physical = {n.decode() + ".Q" for k, n in instances if k == b"sg13cmos5l_dfrbpq_1"}
-    require(len(physical) == 1418, "physical DFFs")
+    require(len(physical) == 1432, "physical DFFs")
     Path("cells.tsv").write_text("".join(f"{k}\t{v}\n" for k, v in sorted(cells.items())))
     rc, log = yosys("rtl", f"""
 read_verilog ../src/*.v
@@ -258,8 +265,9 @@ write_json rtl.json
     require({row.split("\t")[1] for row in rows} == physical, "missing physical flop")
     positive = monotonic()
     print(f"Gate proof including extraction: {positive-start:.2f}s")
-    buf = b"sg13cmos5l_buf_1 wire9405 (.A(net9405),\n    .X(uo_out[1]))"
-    inv = b"sg13cmos5l_inv_1 wire9405 (.A(net9405),\n    .Y(uo_out[1]))"
+    # A single IRQ output driver, identical pin load, no mutation to state.
+    buf, = re.findall(rb"sg13cmos5l_buf_1 \S+ \(\.A\(\S+\),\s+\.X\(uo_out\[1\]\)\)", original)
+    inv = buf.replace(b"_buf_1 ", b"_inv_1 ").replace(b".X(", b".Y(")
     require(original.count(buf) == 1, "IRQ_N driver changed")
     mutant = Path("flipped.v")
     mutant.write_bytes(original.replace(buf, inv))

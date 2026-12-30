@@ -1,8 +1,11 @@
-"""WireForge v0.2 MicroPython host. Supply a Mode 0, MSB-first SPI and a CS Pin.
+"""WireForge v0.3 MicroPython host. Supply a Mode 0, MSB-first SPI and a CS Pin.
 
 Start at 1 MHz on a board. At nominal clk=48 MHz the digital simulation
 limit is 8 MHz with at least three chip clocks per half-period. Check CS,
 MISO setup and hold, and board delays before increasing SCLK.
+All 16 inputs (SPI, RUN_EN, AUX and UIO) have two synchronization stages.
+SYS_CFG resets to 0x1C00. When ALLOW_UNBOUNDED_EVT is cleared after age
+saturates, an unmatched WAIT_EVT expires on the next active clock.
 """
 
 START_SCLK_HZ = 1_000_000
@@ -25,9 +28,9 @@ DBG_CORE1_FAULT_PC = 0x13
 DBG_CAP_CNT = 0x14
 DBG_EVENTS = 0x15
 
-AUX_SYNC_BYPASS = 0x000F
+# All 16 inputs are synchronized. SYS_CFG[3:0] are reserved (read zero).
 EXT_RUN_GATE = 0x0100
-ALLOW_UNBOUNDED_EVT = 0x0200
+ALLOW_UNBOUNDED_EVT = 0x0200  # WAIT_EVT age saturates at 4095 even when unbounded.
 IRQ_EN_RX = 0x0400
 IRQ_EN_FAULT = 0x0800
 IRQ_EN_SW = 0x1000

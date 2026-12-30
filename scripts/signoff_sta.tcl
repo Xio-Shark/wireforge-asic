@@ -67,23 +67,6 @@ if {[llength $drivers] != 1 || $q($miso_q) ne "host.miso_q"} {
     error "Expected only host.miso_q in MISO cone, found $drivers"
 }
 
-# UIO can affect A_WEN only through capture. Use the shared logic from
-# its first multi-source gate onward, excluding the input buffers that
-# also feed the direct packed_pins data bits. No internal net names needed.
-set reduction {}
-foreach pin [get_fanin -flat -to [get_pins dmem/A_WEN]] {
-    if {[get_property $pin direction] ne "output"} { continue }
-    set sources [get_fanin -flat -startpoints_only -to $pin]
-    if {[llength $sources] < 2} { continue }
-    foreach src $sources {
-        if {[string match uio_in* [get_full_name $src]]} {
-            lappend reduction $pin
-            break
-        }
-    }
-}
-if {![llength $reduction]} { error "Capture reduction not found" }
-
 proc paths {label count args} {
     foreach delay {max min} {
         report_checks -path_delay $delay -sort_by_slack -group_path_count $count \
@@ -98,18 +81,41 @@ foreach im {imem0 imem1} {
     paths ${im}_dmem 5 -from [get_pins $im/A_DOUT*] -to $mem
 }
 paths miso_q 1 -from [get_pins $miso_q] -to $miso
-paths uio_all 5 -from $uio
-paths uio_dmem 5 -from $uio -to $mem
-paths uio_cap 5 -from $uio -through $reduction -to $mem
-foreach port $uio {
-    regexp {\[([0-7])\]} [get_full_name $port] -> bit
-    paths uio_cap_$bit 1 -from $port -through $reduction -to $mem
-}
 
-# Sensitivity only. Leave the routed SDC and all nominal reports untouched.
-set_input_delay -clock $clk -min 0 $uio
-foreach {label filters} [list uio_cap [list -through $reduction -to $mem] uio_dmem [list -to $mem] uio_all {}] {
-    report_checks -path_delay min -from $uio {*}$filters -sort_by_slack \
-        -format full_clock_expanded -digits 6 -fields {net input_pin} \
-        -no_line_splits > $label.zero_min.rpt
+# Traverse all combinational fanout, including disabled arcs. A ranked STA
+# report alone could miss a second, unconstrained endpoint.
+proc sole_d {source} {
+    set ends [get_fanout -flat -from $source -endpoints_only -trace_arcs all]
+    if {[llength $ends] != 1 || ![regexp {^(.+)/D$} [get_full_name [lindex $ends 0]] -> inst]} {
+        error "Unexpected endpoints for [get_full_name $source]: [llength $ends]"
+    }
+    return $inst
 }
+set pads [get_ports {ui_in* uio_in*}]
+if {[llength $pads] != 16} { error "Missing input bits" }
+set fd [open cdc.tsv w]
+foreach port $pads {
+    set name [get_full_name $port]
+    if {![regexp {^(uio?)_in\[([0-7])\]$} $name -> bus bit]} { error $name }
+    set key ${bus}_$bit
+    set a [sole_d $port]
+    set b [sole_d [get_pins $a/Q]]
+    set prefix [expr {$bus eq "ui" ? "host." : "uio_"}]
+    if {$q($a/Q) ne [format {%ssync1_q[%d]} $prefix $bit]} { error "Wrong first stage $name $q($a/Q)" }
+    puts $fd "$name\t$a/D\t$q($a/Q)\t$b/D\t$q($b/Q)"
+    paths pad_$key 1 -from $port
+    paths settle_$key 1 -from [get_pins $a/Q] -to [get_pins $b/D]
+}
+close $fd
+paths forbidden_dmem 1 -from $pads -to $mem
+
+# Sensitivity only. Recompute every endpoint after changing min delay.
+set_input_delay -clock $clk -min 0 $pads
+foreach port $pads {
+    regexp {^(uio?)_in\[([0-7])\]$} [get_full_name $port] -> bus bit
+    sole_d $port
+    report_checks -path_delay min -from $port -sort_by_slack \
+        -format full_clock_expanded -digits 6 -fields {net input_pin} \
+        -no_line_splits > pad_${bus}_$bit.zero_min.rpt
+}
+report_checks -path_delay min -from $pads -to $mem > forbidden_dmem.zero_min.rpt

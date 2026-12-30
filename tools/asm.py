@@ -1,4 +1,4 @@
-"""WireForge v0.2 assembler. Images are sequences of up to 512 unsigned words."""
+"""WireForge v0.3 assembler. Images are sequences of up to 512 unsigned words."""
 
 import argparse
 import ast

@@ -57,8 +57,21 @@ module wf_host_spi (
   end
 
   wire deselect = sync2_q[2];
-  wire rising = !deselect && sync2_q[0] && !sclk_prev;
-  wire falling = !deselect && !sync2_q[0] && sclk_prev;
+  // A one-clock CS glitch aborts the old frame but cannot arm a new one.
+  // The two idle reset samples also qualify a selection held across reset.
+  reg idle_q, frame_ready;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      idle_q <= 0;
+      frame_ready <= 0;
+    end else begin
+      idle_q <= deselect;
+      if (deselect)
+        frame_ready <= idle_q;
+    end
+  end
+  wire rising = frame_ready && !deselect && sync2_q[0] && !sclk_prev;
+  wire falling = frame_ready && !deselect && !sync2_q[0] && sclk_prev;
   reg [2:0] bits;
   reg [6:0] shift;
   wire [7:0] byte_in = {shift, sync2_q[1]};
@@ -82,15 +95,9 @@ module wf_host_spi (
   assign cap_arm = ctrl_we && byte_in[5];
   assign clear_faults = ctrl_we && byte_in[6];
 
-  reg [3:0] bypass;
   reg external_gate, infinite_evt, irq_sw_sticky;
   reg [2:0] irq_enable;
-  genvar i;
-  generate
-    for (i = 0; i < 4; i = i+1) begin : aux_input
-      assign aux_in_eff[i] = bypass[i] ? ui_in[i+4] : sync2_q[i+4];
-    end
-  endgenerate
+  assign aux_in_eff = sync2_q[7:4];
   assign gate_en = !external_gate || sync2_q[3];
   assign unbounded_evt = infinite_evt;
   wire rx0 = rx_count0 != 0;
@@ -110,7 +117,7 @@ module wf_host_spi (
     case (byte_in)
       8'h00: csr_out = {c1_own, c0_own};
       8'h01: csr_out = {2'b0, c1_aux, 2'b0, c0_aux};
-      8'h02: csr_out = {3'b0, irq_enable, infinite_evt, external_gate, 4'b0, bypass};
+      8'h02: csr_out = {3'b0, irq_enable, infinite_evt, external_gate, 8'b0};
       8'h03: csr_out = crc_poly[15:0];
       8'h04: csr_out = crc_poly[31:16];
       8'h05: csr_out = crc_seed[15:0];
@@ -135,7 +142,6 @@ module wf_host_spi (
       raw_c1_own <= 0;
       c0_aux <= 0;
       raw_c1_aux <= 0;
-      bypass <= 0;
       infinite_evt <= 0;
       external_gate <= 0;
       irq_enable <= 3'b111;
@@ -155,10 +161,7 @@ module wf_host_spi (
         case (header)
           8'h00: {raw_c1_own, c0_own} <= csr_in;
           8'h01: {raw_c1_aux, c0_aux} <= {csr_in[13:8], csr_in[5:0]};
-          8'h02: begin
-            {irq_enable, infinite_evt, external_gate} <= csr_in[12:8];
-            bypass <= csr_in[3:0];
-          end
+          8'h02: {irq_enable, infinite_evt, external_gate} <= csr_in[12:8];
           8'h03: crc_poly[15:0] <= csr_in;
           8'h04: crc_poly[31:16] <= csr_in;
           8'h05: crc_seed[15:0] <= csr_in;

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 537" width="1200" height="537" role="img" aria-labelledby="title desc">
+  <title id="title">WireForge · Four acts on the same frozen ASIC</title>
+  <desc id="desc">42 edge records reveal a 64-clock period and header D3. SPI loads two programs without reset. The first frame passes. At clock 3813 the second frame changes from D335FF50 to D335EF50. Adjacent offsets preserve it. SRAM records the one-clock pulse.</desc>
+  <style>
+    text{font-family:Arial,sans-serif;font-size:19px;fill:#c7d7e5}
+    .head{font-size:32px;font-weight:bold;fill:#fff}.act{font-size:23px;fill:#fff;font-weight:bold}
+    .mono,.tag,.data{font-family:"DejaVu Sans Mono",monospace}
+    .data{fill:#67efce;font-size:22px;font-weight:bold}.tag{font-size:16px;letter-spacing:1px;fill:#80cbf8}
+    .pulse{fill:#ffc077}.mid{text-anchor:middle}.end{text-anchor:end}
+    .line{stroke:#34485c;fill:none}.signal{stroke-width:4;fill:none;stroke-linejoin:round}
+  </style>
+  <rect width="1200" height="537" rx="16" fill="#0b1520"/>
+  <text class="head" x="32" y="51">One frozen tile. Four acts.</text>
+  <text class="tag end" x="1168" y="49">POST-ROUTE GLS   /   48 MHz   /   35576090</text>
+  <rect x="22" y="80" width="1156" height="192" rx="12" fill="#132536"/>
+  <path class="line" d="M305 100V252M582 100V252M905 100V252"/>
+  <g>
+    <text class="tag" x="43" y="112">01  /  UIO[0]</text>
+    <text class="act" x="43" y="150">Listen &amp; infer</text>
+    <text x="43" y="185">42 DMEM edges</text>
+    <text class="data" x="43" y="218">64 clk/bit</text>
+    <text class="mono" x="43" y="249">Header 0xD3</text>
+    <text class="tag" x="327" y="112">02  /  1 MHz SPI</text>
+    <text class="act" x="327" y="150">Hot-load</text>
+    <text x="327" y="185">Relay + tap firmware</text>
+    <text class="data" x="327" y="218">53 + 8 words</text>
+    <text class="mono" x="327" y="249">No reset</text>
+    <text class="tag" x="604" y="112">03  /  RELAY + CRC-8</text>
+    <text class="act" x="604" y="150">Glitch one bit</text>
+    <text class="mono" x="604" y="185">D235FF0E  passes</text>
+    <text class="mono" x="604" y="217">D335FF50</text>
+    <text class="data pulse" x="604" y="249">→ D335EF50</text>
+    <text class="tag" x="927" y="112">04  /  READBACK</text>
+    <text class="act" x="927" y="150">Prove it</text>
+    <text x="927" y="185">70 DMEM records</text>
+    <text class="data" x="927" y="218">7 → 1 → 7</text>
+    <text class="mono" x="927" y="249">3813 → 3814</text>
+  </g>
+  <text class="tag" x="36" y="312">FRAME 2   /   ACTIVE CLOCK</text>
+  <rect x="460" y="330" width="84" height="176" fill="#3a3027" rx="4"/>
+  <path class="line" d="M292 367V497M376 367V497M460 367V497M544 367V497M628 367V497M712 367V497M759 306V503"/>
+  <g class="mid mono">
+    <text x="334" y="355">3811</text><text x="418" y="355">3812</text>
+    <text class="pulse" x="502" y="355">3813</text><text x="586" y="355">3814</text><text x="670" y="355">3815</text>
+  </g>
+  <text x="36" y="395">UIO0 · upstream</text>
+  <text x="36" y="441">UIO1 · downstream</text>
+  <text x="36" y="487">UIO2 · shared line</text>
+  <path class="signal" stroke="#67efce" d="M292 386H712"/>
+  <path class="signal" stroke="#ffc077" d="M292 425H460V449H544V425H712M292 471H460V495H544V471H712"/>
+  <path d="M502 366V504" stroke="#ffc077" stroke-dasharray="4 5" stroke-width="2"/>
+  <circle cx="502" cy="449" r="6" fill="#ffc077"/>
+  <text class="tag" x="794" y="312">TAP OFFSET</text>
+  <text class="tag end" x="1159" y="312">RECEIVED</text>
+  <text class="mono" x="794" y="356">−1  early</text><text class="data end" x="1159" y="356">D335FF50</text>
+  <text class="mono pulse" x="794" y="399"> 0  center</text><text class="data pulse end" x="1159" y="399">D335EF50</text>
+  <text class="mono" x="794" y="442">+1  late</text><text class="data end" x="1159" y="442">D335FF50</text>
+  <text x="794" y="492">Only the center sample changes.</text>
+</svg>

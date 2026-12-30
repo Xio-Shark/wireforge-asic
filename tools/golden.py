@@ -1,4 +1,4 @@
-"""WireForge ISA v0.2. One GoldenModel.step() models one rising chip clock."""
+"""WireForge ISA v0.3. One GoldenModel.step() models one rising chip clock."""
 
 from collections import deque
 from functools import partial
@@ -148,7 +148,7 @@ class Core:
             if self.ex is not None and not self.done:
                 self._fetch(chip)
         else:
-            self.age += 1
+            self.age = min(self.age + 1, 4095)
         self.tim = (self.tim + 1) & TIME_MASK
 
     def _fetch(self, chip):
@@ -405,12 +405,14 @@ class HostSPI:
 
     def __init__(self):
         self.prev = 4
+        self.idle_samples = 0
         self.miso = self.bits = self.rx = self.tx = 0
         self.command = self.request = self.commit = self.response = None
 
     def clock(self, chip, ui):
         rising = ui & 1 and not self.prev & 1
         falling = self.prev & 1 and not ui & 1
+        was_idle = self.prev & 4
         self.prev = ui
         self.commit = self.request = None
         if self.response is not None:
@@ -418,8 +420,11 @@ class HostSPI:
             self.tx = self.data >> 24
             self.response = None
         if ui & 4:
+            self.idle_samples = min(self.idle_samples + 1, 2) if was_idle else 1
             self.miso = self.bits = self.rx = self.tx = 0
             self.command = None
+        elif self.idle_samples < 2:
+            return
         elif rising:
             self.rx = self.rx << 1 | ((ui >> 1) & 1)
             self.bits += 1
@@ -538,6 +543,7 @@ class GoldenModel:
         self.spi = HostSPI()
         self.pins = self.previous = self.bus = 0
         self.sync1 = self.sync2 = 4
+        self.uio_sync1 = self.uio_sync2 = 0
         self.sys_cfg = 0x1C00
         self.events = self.step_mask = 0
         self.capture = Capture()
@@ -554,16 +560,10 @@ class GoldenModel:
 
     @property
     def sys_cfg(self):
-        return (
-            self.sync_bypass >> 4
-            | self.external_gate << 8
-            | self.allow_unbounded_evt << 9
-            | self.irq_enable
-        )
+        return self.external_gate << 8 | self.allow_unbounded_evt << 9 | self.irq_enable
 
     @sys_cfg.setter
     def sys_cfg(self, value):
-        self.sync_bypass = (value & 15) << 4
         self.external_gate = bool(value & 0x100)
         self.allow_unbounded_evt = bool(value & 0x200)
         self.irq_enable = value & 0x1C00
@@ -759,9 +759,10 @@ class GoldenModel:
         self.cycle += 1
         synced = self.sync2
         self.sync2, self.sync1 = self.sync1, ui_in
-        aux = (ui_in & self.sync_bypass | synced & ~self.sync_bypass) >> 4
-        self.bus = aux << 12 | uio_in
-        self.previous, self.pins = self.pins, aux << 8 | uio_in
+        aux, uio = synced >> 4, self.uio_sync2
+        self.uio_sync2, self.uio_sync1 = self.uio_sync1, uio_in
+        self.bus = aux << 12 | uio
+        self.previous, self.pins = self.pins, aux << 8 | uio
 
         self._begin_edge()
         for core in self.cores:

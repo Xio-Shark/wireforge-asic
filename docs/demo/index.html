@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="data:,">
+<title>WireForge · Four acts on one ASIC</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#080f17;--panel:#0f1a26;--line:#263544;--faint:#9fb5c8;--text:#eef5fc;--mint:#64efce;--amber:#ffbc6a;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+main{max-width:1510px;padding:0 3.4% 24px;margin:auto}
+header,.row,.tools,nav,.metrics,.values{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between;padding:22px 0}
+h1,h2,h3,p{margin:0}
+h1{font-size:23px;letter-spacing:-.8px;font-weight:740}
+h1 span{font-weight:450;color:var(--faint);letter-spacing:-.4px;margin-left:8px;font-size:17px}
+.logo{width:39px;height:34px}
+small,.label,footer,summary{color:var(--faint);font:12px/1.5 var(--mono)}
+.label{font-size:11px;letter-spacing:1.3px;text-transform:uppercase;font-weight:650}
+strong,.mint{color:var(--mint)}
+.amber{color:var(--amber)}
+.badge{border:1px solid #27504e;background:#102e30;border-radius:5px;padding:4px 9px;color:var(--mint)}
+button,input,summary{cursor:pointer}
+button{color:inherit;background:#162433;border:1px solid #304255;padding:8px 13px;border-radius:7px;font:600 13px system-ui;transition:background .15s}
+button:hover{background:#25394b}
+button:focus-visible,input:focus-visible,canvas:focus-visible,summary:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+button:disabled{opacity:.45;cursor:default}
+#play,.choice[aria-pressed=true]{color:#06221f;background:var(--mint);border-color:var(--mint)}
+#play{min-width:90px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+nav button{background:var(--panel);border-color:var(--line);text-align:left;font-size:15px;display:flex;gap:13px;align-items:center;padding:14px 16px}
+nav b{font:16px var(--mono);color:var(--faint)}
+nav small{display:block;margin-top:3px;font-size:11px}
+nav [aria-current=step]{border-color:var(--mint);background:#112c30}
+nav [aria-current=step] b,nav [aria-current=step] span{color:var(--mint)}
+#player{margin:16px 0;flex-wrap:wrap}
+#seek{min-width:85px;flex:1;accent-color:var(--mint);height:18px}
+#time{min-width:88px;text-align:right}
+#story{padding:17px 21px 20px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(105deg,#132a36,#101b29 70%);margin-bottom:16px}
+h2{font-size:clamp(22px,2vw,31px);line-height:1.25;letter-spacing:-.7px;margin:5px 0 7px}
+#narrative{color:#c6d7e6;min-height:1.5em}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(337px,30%);gap:16px}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden;min-width:0}
+.tools{padding:12px 15px;justify-content:space-between;flex-wrap:wrap;border-bottom:1px solid var(--line);min-height:57px}
+h3{font-size:15px;letter-spacing:-.2px}
+.tools button,.choice{padding:6px 11px;font:600 13px var(--mono)}
+.tools .row{gap:6px}
+#span{margin-right:6px}
+#scope{position:relative;background:#0b1520;height:clamp(340px,42vh,488px)}
+canvas{display:block;width:100%;height:100%}
+#cursor{position:absolute;inset:0;cursor:crosshair;touch-action:none}
+#cursor:active{cursor:grabbing}
+.values{border-top:1px solid var(--line);padding:11px 15px;font:14px var(--mono);flex-wrap:wrap;justify-content:space-between}
+.values span{white-space:nowrap}
+.hint{padding:0 15px 13px;display:block}
+aside{display:flex;flex-direction:column}
+#panel{display:flex;flex-direction:column;flex:1;min-height:0}
+.inside{padding:14px 15px}
+.inside p{font-size:13px;color:#bed0de;margin-top:8px}
+.metrics{justify-content:space-between;gap:4px}
+.metrics b{font:600 18px var(--mono);display:block;margin:3px 0}
+.scroll{flex:1;overflow:auto;min-height:0;height:0;scrollbar-color:#37566c transparent}
+table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font:13px var(--mono)}
+th,td{padding:8px;border-bottom:1px solid var(--line)}
+th{position:sticky;top:0;text-transform:uppercase;font-size:11px;letter-spacing:.4px;color:var(--faint);background:#1a2939}
+th:first-child,td:first-child{text-align:left;padding-left:15px}
+td:last-child,th:last-child{padding-right:15px}
+td:first-child{color:var(--faint)}
+td button,.spi{font:inherit;padding:0;border:none;background:transparent;border-radius:0}
+td button{color:var(--mint)}
+tbody tr,.spi{cursor:pointer}
+tbody tr:hover,.spi:hover{background:#1a3040}
+.mark{background:#382b20;color:var(--amber)}
+.current,.current:hover{background:#15433f;box-shadow:inset 3px 0 var(--mint)}
+.spi{width:100%;border-top:1px solid var(--line);text-align:left;padding:10px 15px;display:block;font:13px var(--mono)}
+.spi small{display:block;margin-top:4px}
+.data{overflow-wrap:anywhere;white-space:normal;max-height:82px;overflow:auto;display:block}
+#toggle{justify-content:space-between}
+#toggle .choice{min-width:50px;padding:10px}
+.frames{margin:16px 0;background:#0a141e;padding:13px;border-radius:8px;display:grid;gap:11px 6px;grid-template-columns:auto 1fr 1fr;font:14px var(--mono);text-align:right}
+.frames :nth-child(3n+1){text-align:left;color:var(--faint)}
+#result{font-size:18px;font-weight:650}
+.jump{width:100%;margin:12px 0 2px}
+footer{padding:16px 1px;overflow-wrap:anywhere}
+summary{color:var(--text);margin-bottom:8px}
+footer p{margin-bottom:6px}
+@media(min-width:941px){aside{height:0;min-height:100%}#panel{overflow:auto}.scroll{min-height:116px}}
+@media(max-width:940px){.grid{grid-template-columns:1fr}.scroll{flex:auto;height:300px}nav small,header .label:not(.badge){display:none}nav button{padding:12px 9px;font-size:13px;gap:6px}h1 span{font-size:15px}.frames{max-width:440px}#toggle{justify-content:flex-start}}
+@media(max-width:620px){main{padding:0 12px 16px}header{padding:14px 0}header small:not(.badge),h1 span,#guide{display:none}nav{grid-template-columns:1fr 1fr;gap:5px}nav button{font-size:13px;padding:10px 8px}nav b{font-size:13px}#story{padding:13px 15px}#narrative{font-size:14px}#player{gap:7px;margin:12px 0}#time{margin-left:auto}#seek{order:2;flex-basis:100%}#player button{font-size:12px;padding:8px 9px}#play{min-width:73px}.tools{padding:10px;gap:7px}.values{font-size:12px;padding:10px}.hint{font-size:11px;padding-left:10px}.tools button{padding:6px 9px}th,td{padding:8px 5px}.grid{gap:12px}h3{font-size:14px}#span{font-size:11px}#scope{height:331px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="row"><svg class="logo" viewBox="0 0 40 34" aria-hidden="true"><path d="M1 9h7l6 18 6-20 6 20 6-18h7" stroke="#64efce" stroke-width="4" stroke-linejoin="round" fill="none"/></svg><h1>WireForge <span>Waveform explorer</span></h1></div>
+  <div class="row"><small id="identity"></small><small class="label badge">Frozen GLS</small></div>
+</header>
+<nav aria-label="Jump to act">
+  <button><b>01</b><span>Listen &amp; infer<small>42 SRAM records</small></span></button>
+  <button><b>02</b><span>Hot-load<small>1 MHz management SPI</small></span></button>
+  <button><b>03</b><span>Relay &amp; glitch<small>Try −1 / 0 / +1 clock</small></span></button>
+  <button><b>04</b><span>Prove it<small>70 SRAM records</small></span></button>
+</nav>
+<div class="row" id="player">
+  <button id="play">▶ Play</button><button id="next">Next act →</button><button id="reset">Reset</button>
+  <small id="guide">90 s tour</small><input id="seek" aria-label="Tour position in seconds" type="range" min="0" max="90" value="0" step=".1"><small id="time"></small>
+</div>
+<section id="story"><div id="kicker" class="label mint"></div><h2 id="title"></h2><p id="narrative"></p></section>
+<div class="grid">
+<section class="card">
+  <div class="tools">
+    <h3>Pin trace <small id="span"></small></h3>
+    <div class="row"><button id="minus" aria-label="Zoom out">−</button><button id="plus" aria-label="Zoom in">+</button><button id="fit">Fit act</button><button id="all">All</button></div>
+  </div>
+  <div id="scope">
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <canvas id="cursor" tabindex="0" aria-describedby="levels" aria-label="Digital waveforms. Use left and right arrows to inspect clocks, plus and minus to zoom."></canvas>
+  </div>
+  <div class="values"><span>ABS <strong id="abs"></strong></span><span id="rel"></span><span id="stamp"></span></div>
+  <output id="levels" hidden></output>
+  <small class="hint">Wheel to zoom · Drag to pan · ← → step one clock · 20.83 ns/clk</small>
+</section>
+<aside class="card"><div class="tools"><h3 id="panelTitle"></h3><small id="panelNote"></small></div><div id="panel"></div></aside>
+</div>
+<footer>
+  <details><summary id="source"></summary>
+  <p id="hash"></p>
+  <p>Functional post-route simulation. Each row holds until the next change. Inputs are sampled before the rising edge and outputs after it. UIO1 and UIO2 read the same pulled-up node. An asserted tap OE drives the next input sample. Times use the simulated period, with 48 MHz nominal.</p>
+  <p>Tour playback changes scale and revisits captured clocks. The two offset controls are separate runs with faster management traffic. The 4-act readback uses the center trial. The receiver samples once per bit. No pad delay, analog filtering or oversampling is modeled.</p>
+  </details>
+</footer>
+</main>
+<script src="trace_data.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {trace:T,frames,origin,trace_sha256,row_count} = WF_TRACE;
+const [,load,relay,readback] = T.act_starts, last = T.cycles - 1;
+const [main] = T.trials, activeLength = readback - relay;
+const hex = (n,w=2) => n.toString(16).padStart(w,"0").toUpperCase();
+const num = n => n.toLocaleString("en-US");
+const clamp = (n,l,h) => Math.max(l,Math.min(h,n));
+const upper = s => s.toUpperCase();
+const bytes = Uint8Array.from(atob(T.rows), c=>c.charCodeAt(0));
+const words = new DataView(bytes.buffer);
+const signals = [
+  ["CS_N",15,"#9cbaff"],["SCLK",13,"#76c6ff"],["MOSI",14,"#76c6ff"],
+  ["MISO",20,"#b2a1ff"],["IRQ_N",21,"#c4a9ff"],["UIO0",17,"#62edcd"],
+  ["UIO1",18,"#ffbd69"],["UIO2",19,"#ffa472"],["UIO_OE2",30,"#ff829a"],
+  ["RST_N",12,"#9db6c9"]
+];
+// The first twelve bits carry cycle delta. Keep the original pre/post edge alignment.
+const starts = [], states = [], changes = signals.map(()=>[]);
+let clock=0;
+for(let i=0;i<row_count;i++){
+  const v=words.getUint32(i*4,true);
+  clock+=v&4095;
+  starts.push(clock);
+  signals.forEach(([,bit],j)=>{
+    if(i===0 || ((v^states[i-1])>>>bit&1)) changes[j].push(clock);
+  });
+  states.push(v);
+}
+function at(xs,c){
+  let a=0,b=xs.length;
+  while(a<b){const m=(a+b)>>1;if(xs[m]<=c)a=m+1;else b=m}
+  return a-1;
+}
+function state(c){return states[at(starts,c)]}
+function records(raw,start){
+  let t=start;
+  return raw.map((w,i)=>{
+    const gap=(w>>>16)+1;
+    return {i,w,gap,c:t+=gap,p:w&7};
+  });
+}
+const edges=records(T.discovery.raw,origin);
+const edgeClocks=edges.map(e=>e.c);
+const proof=records(main.dmem,relay+2);
+const hit=proof.findIndex(e=>e.c===relay+main.tap);
+const gcd=(a,b)=>b?gcd(b,a%b):a;
+function infer(n){
+  const list=edges.slice(0,n);
+  const period=list.slice(1).reduce((g,e)=>gcd(g,e.gap),0);
+  const heads=[];
+  if(period){
+    for(const e of list){
+      if(e.p&1 || (e.i && e.gap<=period*10)) continue;
+      const bits=[];
+      for(let j=1;j<=8;j++){
+        const c=e.c+period*j+Math.floor(period/2);
+        if(c>list[n-1].c) break;
+        bits.push(list[at(edgeClocks,c)].p&1);
+      }
+      if(bits.length===8)heads.push(bits.join(""));
+    }
+  }
+  return {period,heads};
+}
+const discovery=infer(edges.length);
+if(clock>last || discovery.period!==T.discovery.period || discovery.heads.length!==2 ||
+  !discovery.heads.every(b=>parseInt(b,2)===T.discovery.header)) throw Error("Capture integrity");
+const commands={2:"RD_STATUS",3:"WR_CTRL",4:"WR_CSR",5:"RD_CSR",16:"LOAD_IMEM0",17:"LOAD_IMEM1",33:"RD_DMEM",50:"POP_RX0"};
+const csrs={0:"PIN_OWN_MASK",2:"SYS_CFG",3:"CRC_POLY_LO",5:"CRC_INIT_LO",7:"CRC_CFG",8:"CAP_MASK",20:"CAP_CNT"};
+const bursts=frames.filter(f=>f[0]>=load && f[0]<relay);
+const reads=frames.filter(f=>f[0]>=readback && f[0]<main.end);
+function decode(f){
+  const [,,tx,rx]=f,cmd=parseInt(tx.slice(0,2),16);
+  const name=commands[cmd];
+  const tail=upper(tx.slice(4));
+  if(cmd===16 || cmd===17)return [name,(tx.length-6)/4+" words · address 0x"+upper(tx.slice(2,6))];
+  if(cmd===4)return [name,csrs[parseInt(tx.slice(2,4),16)]+" = 0x"+tail];
+  if(cmd===3)return [name,tx.endsWith("03")?"0x03 · Run both cores":"0x20 · Arm capture"];
+  if(cmd===33)return [name,(rx.length-6)/8+" words"];
+  return [name,"MISO "+upper(rx.slice(2))];
+}
+$("identity").textContent="48 MHz  /  "+T.sha256.slice(0,8);
+$("source").textContent=T.snapshot+" · "+T.run+" · "+num(T.cycles)+" clocks · "+num(row_count)+" changes · "+frames.length+" SPI frames";
+$("hash").textContent="Netlist SHA-256 "+T.sha256+" · Source JSON SHA-256 "+trace_sha256;
+const tabs=Array.from(document.querySelectorAll("nav button"));
+let trial=main,act=-1,span=5400,left=0,cursor=0,hover=null,drag=null,second=0,playing=false;
+let W,H,L,R,row,scale,ctx,overlay;
+const X=c=>L+(c-left)*scale;
+const fromX=x=>clamp(Math.floor((x-L)/scale+left),left,left+span-1);
+function resize(){
+  const ratio=window.devicePixelRatio||1;
+  W=$("scope").clientWidth;H=$("scope").clientHeight;
+  L=W<530?88:111;R=W-12;row=(H-40)/signals.length;
+  for(const id of ["wave","cursor"]){
+    const c=$(id);c.width=W*ratio;c.height=H*ratio;
+    const g=c.getContext("2d");g.scale(ratio,ratio);g.font="12px monospace";
+    if(id==="wave")ctx=g;else overlay=g;
+  }
+  draw();
+}
+function windowAt(c,width,anchor=.5){
+  span=clamp(Math.round(width),1,T.cycles);
+  left=clamp(Math.round(c-anchor*(span-1)),0,T.cycles-span);
+  cursor=clamp(Math.floor(c),0,last);hover=null;
+  if(ctx)draw();
+}
+function draw(){
+  scale=(R-L)/span;
+  $("span").textContent=num(span)+" clk";
+  const g=ctx;
+  g.clearRect(0,0,W,H);
+  g.textBaseline="middle";
+  g.fillStyle="#95adc2";g.fillText(act>=2?"PIN / RUN":"PIN / ACT",12,18);
+  const base=act>=2?trial.active_start:T.act_starts[act];
+  g.save();g.beginPath();g.rect(L,0,R-L,H);g.clip();
+  const rawStep=span*84/(R-L),unit=10**Math.floor(Math.log10(rawStep));
+  const step=Math.max(1,[1,2,5,10].find(n=>n*unit>=rawStep)*unit);
+  const sample=trial.active_start+trial.centre;
+  const showSample=act>=2 && sample>=left && sample<left+span;
+  const tag=clamp(X(sample+.5)-47,L,R-94);
+  for(let v=Math.ceil((left-base)/step)*step;v+base<left+span;v+=step){
+    const x=Math.round(X(v+base))+.5;
+    g.strokeStyle="#233242";g.beginPath();g.moveTo(x,30);g.lineTo(x,H);g.stroke();
+    const end=x+3+g.measureText(String(v)).width;
+    if(end<R && (!showSample || end<tag-3 || x>tag+96)){
+      g.fillStyle="#9db4c9";g.fillText(String(v),x+3,18);
+    }
+  }
+  if(showSample){
+    const x=X(sample+.5);
+    g.fillStyle="#ffbd691a";g.fillRect(X(sample),30,Math.max(2,scale),H-30);
+    g.strokeStyle="#ffbd69";g.setLineDash([4,4]);g.beginPath();g.moveTo(x,29);g.lineTo(x,H);g.stroke();g.setLineDash([]);
+    g.fillStyle="#ffbd69";g.fillRect(tag,6,94,21);g.fillStyle="#241603";g.fillText("SAMPLE "+trial.centre,tag+6,17);
+  }
+  g.restore();
+  signals.forEach(([name,bit,color],j)=>{
+    const y=32+row*j,h=Math.floor(row*.51),top=Math.round(y+row*.23)+.5;
+    g.fillStyle=color;g.fillText(name,12,y+row/2);
+    g.fillStyle="#233242";g.fillRect(0,Math.round(y),W,1);
+    const xs=changes[j];
+    let high=state(left)>>>bit&1;
+    const level=()=>top+(high?0:h);
+    g.strokeStyle=color;g.lineWidth=1.65;g.beginPath();g.moveTo(L,level());
+    for(let k=at(xs,left)+1;k<xs.length && xs[k]<left+span;k++){
+      const x=X(xs[k]);g.lineTo(x,level());high^=1;g.lineTo(x,level());
+    }
+    g.lineTo(R,level());g.stroke();g.lineWidth=1;
+  });
+  paintCursor();
+}
+function paintCursor(){
+  const c=hover??cursor,g=overlay,v=state(c);
+  g.clearRect(0,0,W,H);g.textBaseline="middle";
+  signals.forEach(([,bit,color],j)=>{
+    g.fillStyle=color;g.fillText(String(v>>>bit&1),L-18,32+row*(j+.5));
+  });
+  const x=X(c+.5);
+  if(x>=L&&x<=R){
+    g.fillStyle="#eef5fc";g.fillRect(Math.round(x),29,1,H-29);
+    g.beginPath();g.moveTo(x-5,29);g.lineTo(x+5,29);g.lineTo(x,36);g.fill();
+  }
+  $("abs").textContent=num(c);
+  $("levels").textContent=signals.map(([name,bit])=>name+"="+(v>>>bit&1)).join(" ");
+  const active=act===3?" · RUN "+num(c-trial.active_start):"";
+  const start=act===2?trial.active_start:T.act_starts[act];
+  $("rel").textContent="ACT "+(act+1)+"  "+num(c-start)+(act===3?active:"");
+  $("stamp").textContent=(c*T.period_ps/1e6).toFixed(5)+" µs";
+}
+const panel=$("panel");
+function title(name,note){
+  $("panelTitle").textContent=name;$("panelNote").textContent=note;
+}
+function mark(i){
+  const old=panel.querySelector(".current"),target=$("i"+i);
+  if(target===old)return;
+  if(old)old.classList.remove("current");
+  if(!target)return;
+  target.classList.add("current");
+  const list=$("list"),a=list.getBoundingClientRect(),b=target.getBoundingClientRect();
+  if(b.top<a.top+32 || b.bottom>a.bottom)list.scrollTop+=b.top-a.top-a.height*.45;
+}
+function progress(n){
+  const {period,heads}=infer(n);
+  $("gcd").textContent=period?period+" clk/bit":"…";
+  $("head").textContent=heads.length?"0x"+hex(parseInt(heads[0],2)):"…";
+  $("binary").textContent=heads.length?heads.join(" / ")+" · MSB first":"Look for a low start after idle.";
+  $("count").textContent=n+" / "+edges.length;
+}
+function showTable(data){
+  const listening=act===0;
+  title(listening?"DMEM · Discovery":"DMEM · Relay",data.length+" words");
+  panel.innerHTML='<div class="inside">'+(listening?
+    '<div class="metrics"><div><small>Edges</small><b id="count"></b></div><div><small>Gap GCD</small><b class="mint" id="gcd"></b></div><div><small>Header</small><b id="head"></b></div></div><p id="binary"></p>':
+    '<div class="metrics"><b class="amber" id="pattern"></b><small id="interval"></small></div><p>UIO0 stays high. The two downstream inputs fall together. Select any word to inspect its sampling clock.</p><button class="jump" id="focus">Jump to pulse</button>')+
+    '</div><div class="scroll" id="list"><table><thead><tr><th>Addr</th><th>Raw hex</th><th>Δ+1</th><th>'+(listening?"Abs":"Run")+'</th><th>Pins</th></tr></thead><tbody>'+
+    data.map((e,i)=>'<tr id="i'+i+'" class="'+(!listening && [hit-1,hit,hit+1].includes(i)?"mark":"")+'"><td>'+i+'</td><td><button>'+hex(e.w,8)+'</button></td><td>'+e.gap+'</td><td>'+(e.c-(listening?0:relay))+'</td><td>'+e.p+'</td></tr>').join("")+'</tbody></table></div>';
+  function select(i){
+    pause();windowAt(data[i].c,listening?760:11);mark(i);
+    if(listening)progress(i+1);
+  }
+  data.forEach((e,i)=>$("i"+i).onclick=()=>select(i));
+  if(listening)progress(data.length);
+  else{
+    $("pattern").textContent=data.slice(hit-1,hit+2).map(e=>e.p).join(" → ");
+    $("interval").textContent=data[hit].c-relay+" → "+(data[hit+1].c-relay);
+    $("focus").onclick=()=>select(hit);
+  }
+}
+function frameDetail(i){
+  const f=bursts[i];
+  $("tx").textContent="TX  "+upper(f[2].match(/../g).join(" "));
+  $("rx").textContent="RX  "+upper(f[3].match(/../g).join(" "));
+  $("wire").textContent="ABS "+num(f[0])+" – "+num(f[1]-1);
+  mark(i);
+}
+function showFrames(){
+  title("Mode 0 · SPI decode",bursts.length+" frames");
+  panel.innerHTML='<div class="inside"><small id="wire"></small><div class="data"><small class="mint" id="tx"></small><br><small id="rx"></small></div></div><div class="scroll" id="list">'+
+    bursts.map((f,i)=>{
+      const [name,detail]=decode(f);
+      return '<button class="spi" id="i'+i+'">'+hex(i+1)+' &nbsp; <strong>'+name+'</strong><small>'+detail+'</small></button>';
+    }).join("")+'</div>';
+  bursts.forEach(([a,b],i)=>$("i"+i).onclick=()=>{
+    pause();windowAt(a,Math.min(1700,b-a+96),.08);frameDetail(i);
+  });
+}
+function showTrial(){
+  title("Receiver · Frame 2","Tap offset");
+  const [a,b,c,d]=trial.decoded.map(upper),flip=b!==d;
+  panel.innerHTML='<div class="inside"><div id="toggle" class="row">'+
+    [-1,0,1].map((s,i)=>'<button class="choice" aria-pressed="'+(s===trial.shift)+'" data-s="'+s+'">'+["−1","0","+1"][i]+'</button>').join("")+
+    '<small>clock</small></div><div class="frames"><small>Frame</small><small>UIO0 ↑</small><small>UIO1 ↓</small>'+
+    '<span>01</span><span>'+a+'</span><strong>'+c+'</strong><span>02</span><span>'+b+'</span><strong class="'+(flip?"amber":"")+'">'+d+'</strong></div>'+
+    '<div id="result" class="'+(flip?"amber":"mint")+'">'+(flip?"Bit 4 flips · FF → EF":"Intact · tap misses center")+'</div>'+
+    '<p>Low at '+trial.tap+' · Sample at '+trial.centre+'. Both upstream CRCs pass. The receiver sees the original CRC byte 50.</p>'+
+    '<button class="jump" id="focus">Inspect sample</button><button class="jump" id="pair">Compare both frames</button>'+
+    '<p>OE2 is the drive command after the edge. The downstream line reflects it at the next input sample.</p></div>';
+  const focus=()=>windowAt(trial.active_start+trial.centre,11);
+  for(const btn of panel.querySelectorAll(".choice"))btn.onclick=()=>{
+    pause();trial=T.trials.find(t=>t.shift===Number(btn.dataset.s));showTrial();focus();
+    panel.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  };
+  $("focus").onclick=()=>{pause();focus()};
+  $("pair").onclick=()=>{pause();fit()};
+}
+const times=[0,20,39,68,90];
+const titles=["What is on the wire?","Change the protocol without a reset","One clock decides the frame","Read the evidence back from SRAM"];
+function change(i){
+  act=i;trial=main;panel.scrollTop=0;
+  tabs.forEach((t,n)=>t.setAttribute("aria-current",n===act?"step":"false"));
+  $("next").disabled=i===3;
+  $("kicker").textContent="Act 0"+(i+1)+" / 04   ·   "+["UIO[0] → DMEM","SPI → IMEM0 + IMEM1","UIO[0] → UIO[1] + tap","RD_DMEM → Pin replay"][i];
+  $("title").textContent=titles[i];
+  if(i===1)showFrames();else if(i===2)showTrial();else showTable(i===0?edges:proof);
+}
+function fit(){
+  const ranges=[[0,load],[load,relay],[trial.active_start,trial.active_start+activeLength],[readback,main.end]];
+  const [a,b]=ranges[act];windowAt((a+b)/2,b-a);
+}
+const lerp=(a,b,t)=>Math.round(a+(b-a)*clamp(t,0,1));
+const format=s=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
+function story(s){
+  second=clamp(s,0,90);
+  const i=Math.min(3,at(times,second)),t=second-times[i];
+  if(i!==act)change(i);
+  $("seek").value=second;
+  $("time").textContent=format(second)+" / 1:30";
+  let note;
+  if(i===0){
+    const a=edges[0].c,b=edges.at(-1).c;
+    if(t<13){
+      note="With both cores halted, UIO0 toggles. Each edge stores a pin sample and a gap in SRAM. Watch the gap GCD settle.";
+      const c=lerp(a,b,t/13);
+      windowAt(c,b-a+440,(c-a+220)/(b-a+440));
+      const n=at(edgeClocks,c)+1;
+      if(playing || second!==0)progress(n);
+      mark(n-1);
+    }else{
+      note="From 42 words alone, the host finds a 64-clock grid. Eight center samples after each start bit give 11010011 twice.";
+      progress(edges.length);
+      const start=t<16.5?a:edges.find((e,k)=>k && e.gap>10*discovery.period).c;
+      const k=Math.min(8,Math.floor((t-13)%3.5*9/3.5));
+      const c=start+(k+.5)*discovery.period;
+      windowAt(c,744,(c-start+72)/744);mark(at(edgeClocks,c));
+    }
+  }else if(i===1){
+    const cues=[0,2,4,8,11,12.5,14,15.5,17,19],k=at(cues,t);
+    const [a,b]=bursts[k];
+    note=k<2?"Set ownership while both cores are halted. Core 0 gets the relay and core 1 gets the tap.":
+      k<4?"Load the inferred timing and D3 target over 1 MHz SPI. The relay takes 53 words and the tap takes eight. RST_N stays high.":
+      k<8?"Set CRC-8 polynomial 9B, seed A7 and width eight. CAP_MASK 0007 watches all three pins.":
+      "WR_CTRL 03 starts both cores. From here, CS_N stays high through two frames.";
+    frameDetail(k);
+    const pos=(t-cues[k])/(cues[k+1]-cues[k]);
+    windowAt(lerp(a,b-1,pos),Math.min(2000,b-a+160),b-a<1800?pos:.45);
+  }else if(i===2){
+    const base=trial.active_start;
+    if(t<15){
+      note=t<7?"D2 is outside the target. Frame 1 passes intact with no tap. A synchronized, retimed copy follows the source by 37 clocks.":
+        "D3 matches. Core 0 signals core 1. The receiver samples cell 20 at 2464 + 37 + 20 × 64 + 32 = 3813.";
+      const c=lerp(0,trial.centre,t/15);windowAt(base+c,activeLength,c/activeLength);
+    }else{
+      note="Try −1 and +1. Each selects a real trial. Only the center pulse changes the sampled payload. The CRC byte stays on the wire.";
+      windowAt(base+trial.centre,Math.max(11,Math.round(850*Math.exp(-(t-15)*.94))));
+    }
+  }else if(t<6){
+    note="After halt, POP_RX0 returns two zero CRC results. RD_DMEM returns 70 packed transitions. Each elapsed interval is delta + 1.";
+    const f=reads[Math.min(3,Math.floor(t/1.5))];
+    windowAt(f[0]+Math.floor(t%1.5*504),1520);mark(hit);
+  }else{
+    note="Replay the captured run. At 3813 only the downstream node falls. One clock later it recovers. Select any record to jump to its exact clock.";
+    const k=t<14?lerp(0,hit-1,(t-6)/8):t<20?hit:hit+1;
+    mark(k);windowAt(proof[k].c,t<14?850:11);
+  }
+  if($("narrative").textContent!==note)$("narrative").textContent=note;
+}
+let timer,started;
+function pause(){
+  playing=false;clearTimeout(timer);$("play").textContent="▶ Play";
+}
+function tick(){
+  if(!playing)return;
+  const t=(performance.now()-started)/1000;
+  if(t>=90){story(90);pause();return}
+  if(t-second>.04)story(t);
+  timer=setTimeout(tick,42);
+}
+function go(i){
+  pause();act=-1;story([0,20,59,84][i]);
+}
+$("play").onclick=()=>{
+  if(playing){pause();return}
+  if(second===90)go(0);
+  started=performance.now()-second*1000;playing=true;$("play").textContent="Ⅱ Pause";tick();
+};
+$("next").onclick=()=>{pause();story(times[Math.min(3,act+1)])};
+$("reset").onclick=()=>go(0);
+$("seek").oninput=e=>{pause();story(Number(e.target.value))};
+tabs.forEach((tab,i)=>tab.onclick=()=>go(i));
+$("all").onclick=()=>{pause();windowAt(cursor,T.cycles)};
+$("fit").onclick=()=>{pause();fit()};
+function zoom(f,c=cursor){
+  pause();windowAt(c,span*f,span===1 ? .5 : (c-left)/(span-1));
+}
+$("minus").onclick=()=>zoom(2);
+$("plus").onclick=()=>zoom(.5);
+const pad=$("cursor");
+pad.onwheel=e=>{
+  e.preventDefault();zoom(e.deltaY>0?1.45:.68,fromX(e.offsetX));
+};
+pad.onpointerdown=e=>{
+  pause();pad.setPointerCapture(e.pointerId);
+  drag={x:e.offsetX,left};hover=null;cursor=fromX(e.offsetX);paintCursor();
+};
+pad.onpointermove=e=>{
+  if(drag){
+    left=clamp(Math.round(drag.left-(e.offsetX-drag.x)/scale),0,T.cycles-span);
+    cursor=fromX(e.offsetX);draw();
+  }else if(!playing){
+    hover=e.offsetX<L?null:fromX(e.offsetX);paintCursor();
+  }
+};
+pad.onlostpointercapture=()=>{drag=null};
+pad.onpointerleave=()=>{hover=null;paintCursor()};
+pad.onkeydown=e=>{
+  if(["ArrowLeft","ArrowRight"].includes(e.key)){
+    e.preventDefault();pause();hover=null;
+    cursor=clamp(cursor+(e.key==="ArrowLeft"?-1:1),0,last);
+    if(cursor<left || cursor>=left+span)windowAt(cursor,span);else paintCursor();
+  }else if(["+","=","-"].includes(e.key))zoom(e.key==="-"?2:.5);
+};
+go(0);resize();
+new ResizeObserver(resize).observe($("scope"));
+</script>
+</body>
+</html>
